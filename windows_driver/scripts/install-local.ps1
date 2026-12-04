@@ -2,9 +2,10 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Bật test-signing (nếu chưa) và cài driver Sounds Phone từ thư mục artifact.
+  Test-sign + cài driver Sounds Phone từ thư mục artifact.
 .NOTES
-  Chạy trong thư mục có SoundsPhone.sys + ComponentizedAudioSample.inf (hoặc cạnh script sau khi copy).
+  Cần: SoundsPhone.sys + ComponentizedAudioSample.inf
+  Dùng Windows SDK (signtool/makecat) để tạo .cat và ký thử.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -19,21 +20,22 @@ if (-not (Test-IsAdmin)) {
 }
 
 $Here = $PSScriptRoot
-if (-not $Here) { $Here = Get-Location }
+if (-not $Here) { $Here = (Get-Location).Path }
 
 $Inf = Join-Path $Here "ComponentizedAudioSample.inf"
 $Sys = Join-Path $Here "SoundsPhone.sys"
+$Cat = Join-Path $Here "SoundsPhone.cat"
 $HwId = "ROOT\SoundsPhone"
+$CertSubject = "CN=SoundsPhone Test"
 
 if (-not (Test-Path $Sys)) {
     throw "Thiếu SoundsPhone.sys trong $Here"
 }
 if (-not (Test-Path $Inf)) {
-    # Fallback INF stub trong repo (không đủ topology SYSVAD)
     $stub = Join-Path $Here "SoundsPhone.inf"
     if (Test-Path $stub) {
         $Inf = $stub
-        Write-Host "Cảnh báo: dùng SoundsPhone.inf stub. Nên dùng ComponentizedAudioSample.inf từ CI."
+        Write-Host "Cảnh báo: dùng SoundsPhone.inf stub."
     } else {
         throw "Thiếu ComponentizedAudioSample.inf trong $Here"
     }
@@ -50,22 +52,46 @@ if (-not $ts) {
 }
 Write-Host "testsigning: đang bật"
 
-function Prepare-InfForInstall {
-    param([string]$InfPath, [string]$PackageDir)
-    $inf = Get-Content $InfPath -Raw
-    $changed = $false
+function Find-KitTool {
+    param([string]$Name)
+    $roots = @(
+        "${env:ProgramFiles(x86)}\Windows Kits\10\bin",
+        "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit"
+    )
+    foreach ($root in $roots) {
+        if (-not (Test-Path $root)) { continue }
+        $hit = Get-ChildItem $root -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' -or $_.Directory.Name -eq 'App Certification Kit' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+        $hit = Get-ChildItem $root -Recurse -Filter $Name -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+    return $null
+}
 
-    # Bỏ CatalogFile nếu không có .cat (test-signing)
-    if ($inf -match '(?m)^CatalogFile\s*=\s*(.+)$') {
-        $catName = $Matches[1].Trim()
-        if (-not (Test-Path (Join-Path $PackageDir $catName))) {
-            $inf = $inf -replace '(?m)^CatalogFile\s*=\s*.+\r?\n', ''
-            $changed = $true
-            Write-Host "Đã bỏ CatalogFile ($catName không có trong gói)."
-        }
+function Write-Utf8NoBom([string]$Path, [string]$Value) {
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, $Value, $utf8)
+}
+
+function Prepare-InfForInstall {
+    param([string]$InfPath, [string]$PackageDir, [string]$CatalogName)
+
+    $inf = Get-Content $InfPath -Raw
+    $bak = "$InfPath.orig"
+    if (-not (Test-Path $bak)) {
+        Copy-Item $InfPath $bak -Force
     }
 
-    # Bỏ mọi file trong SourceDisksFiles nếu thiếu trên đĩa
+    # Bỏ DRM / PETrust attributes (test package)
+    $inf = $inf -replace '(?ms)^\[SignatureAttributes\][^\[]*', ''
+    $inf = $inf -replace '(?ms)^\[SignatureAttributes\.[^\]]+\][^\[]*', ''
+
+    # Bỏ file SourceDisksFiles thiếu
     $missing = @()
     foreach ($m in [regex]::Matches($inf, '(?m)^([A-Za-z0-9_\-\.]+)=222\s*$')) {
         $fname = $m.Groups[1].Value
@@ -77,29 +103,128 @@ function Prepare-InfForInstall {
         Write-Host "Thiếu $fname — gỡ khỏi INF."
         $esc = [regex]::Escape($fname)
         $inf = $inf -replace "(?im)^$esc=222\s*\r?\n", ''
-        $inf = $inf -replace "(?im)^$esc=SignatureAttributes\.\w+\s*\r?\n", ''
         $inf = $inf -replace "(?im)^$esc\s*\r?\n", ''
-        $changed = $true
     }
-
     if ($missing.Count -gt 0) {
         $inf = $inf -replace 'CopyFiles=SYSVAD_SA\.CopyList,KEYWORDDETECTORCONTOSOADAPTER\.CopyList', 'CopyFiles=SYSVAD_SA.CopyList'
         $inf = $inf -replace 'AddReg=SYSVAD_SA\.AddReg,KEYWORDDETECTORCONTOSOADAPTER\.AddReg', 'AddReg=SYSVAD_SA.AddReg'
-        $changed = $true
     }
 
-    if ($changed) {
-        $bak = "$InfPath.orig"
-        if (-not (Test-Path $bak)) {
-            Copy-Item $InfPath $bak -Force
+    # Gắn CatalogFile
+    if ($inf -match '(?m)^CatalogFile\s*=') {
+        $inf = $inf -replace '(?m)^CatalogFile\s*=\s*.+$', "CatalogFile = $CatalogName"
+    } else {
+        $inf = $inf -replace '(?m)^(\[Version\]\s*\r?\n)', "`$1CatalogFile = $CatalogName`r`n"
+    }
+
+    Write-Utf8NoBom -Path $InfPath -Value $inf
+    Write-Host "Đã chuẩn hóa INF + CatalogFile=$CatalogName"
+}
+
+function Ensure-TestCertificate {
+    param([string]$Subject)
+
+    $existing = Get-ChildItem Cert:\LocalMachine\My -CodeSigningCert -ErrorAction SilentlyContinue |
+        Where-Object { $_.Subject -eq $Subject -and $_.NotAfter -gt (Get-Date) } |
+        Select-Object -First 1
+    if ($existing) {
+        Write-Host "Dùng chứng chỉ có sẵn: $($existing.Thumbprint)"
+        return $existing
+    }
+
+    Write-Host "Tạo chứng chỉ code-signing thử: $Subject"
+    $cert = New-SelfSignedCertificate `
+        -Type CodeSigningCert `
+        -Subject $Subject `
+        -CertStoreLocation Cert:\LocalMachine\My `
+        -KeyExportPolicy Exportable `
+        -KeySpec Signature `
+        -KeyLength 2048 `
+        -HashAlgorithm SHA256 `
+        -NotAfter (Get-Date).AddYears(5)
+
+    $tmpCer = Join-Path $env:TEMP "SoundsPhoneTest.cer"
+    Export-Certificate -Cert $cert -FilePath $tmpCer -Force | Out-Null
+    Import-Certificate -FilePath $tmpCer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+    Import-Certificate -FilePath $tmpCer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+    Remove-Item $tmpCer -Force -ErrorAction SilentlyContinue
+    Write-Host "Đã import chứng chỉ vào Root + TrustedPublisher: $($cert.Thumbprint)"
+    return $cert
+}
+
+function New-DriverCatalog {
+    param(
+        [string]$PackageDir,
+        [string]$CatPath,
+        [string]$MakeCat,
+        [string[]]$Files
+    )
+
+    $cdf = Join-Path $PackageDir "SoundsPhone.cdf"
+    $catName = [IO.Path]::GetFileName($CatPath)
+    $lines = @(
+        "[CatalogHeader]",
+        "Name=$catName",
+        "ResultDir=.",
+        "PublicVersion=0x0000001",
+        "EncodingType=0x00010001",
+        "CATATTR1=0x10010001:OSAttr:2:10.0",
+        "",
+        "[CatalogFiles]"
+    )
+    $i = 1
+    foreach ($f in $Files) {
+        $leaf = [IO.Path]::GetFileName($f)
+        $lines += "<hash>File$i=$leaf"
+        $i++
+    }
+    Write-Utf8NoBom -Path $cdf -Value ($lines -join "`r`n")
+
+    Push-Location $PackageDir
+    try {
+        if (Test-Path $CatPath) { Remove-Item $CatPath -Force }
+        & $MakeCat -v $cdf
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $CatPath)) {
+            throw "MakeCat thất bại (exit=$LASTEXITCODE). Cần Windows SDK (makecat.exe)."
         }
-        $utf8 = New-Object System.Text.UTF8Encoding $false
-        [System.IO.File]::WriteAllText($InfPath, $inf, $utf8)
-        Write-Host "Đã chuẩn hóa INF để cài test-signing."
+        Write-Host "Đã tạo catalog: $CatPath"
+    } finally {
+        Pop-Location
     }
 }
 
-Prepare-InfForInstall -InfPath $Inf -PackageDir $Here
+function Sign-File {
+    param([string]$SignTool, [string]$Thumbprint, [string]$FilePath)
+    Write-Host "Ký: $([IO.Path]::GetFileName($FilePath))"
+    & $SignTool sign /fd SHA256 /sm /s My /sha1 $Thumbprint /v $FilePath
+    if ($LASTEXITCODE -ne 0) {
+        throw "SignTool thất bại trên $FilePath (exit=$LASTEXITCODE)"
+    }
+}
+
+# --- Chuẩn bị INF + ký ---
+Prepare-InfForInstall -InfPath $Inf -PackageDir $Here -CatalogName "SoundsPhone.cat"
+
+$signTool = Find-KitTool "signtool.exe"
+$makeCat = Find-KitTool "makecat.exe"
+if (-not $signTool) { throw "Không tìm thấy signtool.exe. Cài Windows SDK/WDK." }
+if (-not $makeCat) { throw "Không tìm thấy makecat.exe. Cài Windows SDK/WDK." }
+Write-Host "SignTool: $signTool"
+Write-Host "MakeCat: $makeCat"
+
+$cert = Ensure-TestCertificate -Subject $CertSubject
+
+$catalogFiles = @($Sys, $Inf)
+$ico = Join-Path $Here "SoundsPhone.ico"
+# Chỉ thêm ico nếu INF còn liệt kê
+$infText = Get-Content $Inf -Raw
+if ((Test-Path $ico) -and $infText -match 'SoundsPhone\.ico') {
+    $catalogFiles += $ico
+}
+
+Sign-File -SignTool $signTool -Thumbprint $cert.Thumbprint -FilePath $Sys
+New-DriverCatalog -PackageDir $Here -CatPath $Cat -MakeCat $makeCat -Files $catalogFiles
+Sign-File -SignTool $signTool -Thumbprint $cert.Thumbprint -FilePath $Cat
 
 function Find-Devcon {
     $candidates = @(
@@ -123,11 +248,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class SoundsSetupApi {
-    public const int DIGCF_PRESENT = 0x00000002;
-    public const int DIF_REGISTERDEVICE = 0x00000019;
-    public const int DIF_REGISTERINSTALLER = 0x0000001A;
-    public const int MAX_CLASS_NAME_LEN = 32;
-
     [StructLayout(LayoutKind.Sequential)]
     public struct SP_DEVINFO_DATA {
         public int cbSize;
@@ -138,9 +258,6 @@ public static class SoundsSetupApi {
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
-
-    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern IntPtr SetupDiCreateDeviceInfoListEx(IntPtr ClassGuid, IntPtr hwndParent, IntPtr MachineName, IntPtr Reserved);
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
@@ -163,6 +280,8 @@ public static class SoundsSetupApi {
     public const int SPDRP_HARDWAREID = 1;
     public const int DICD_GENERATE_ID = 0x00000001;
     public const uint INSTALLFLAG_FORCE = 0x00000001;
+    public const int DIF_REGISTERDEVICE = 0x00000019;
+    public const int MAX_CLASS_NAME_LEN = 32;
 
     public static string CreateAndInstall(string infPath, string hwid) {
         Guid classGuid;
@@ -191,7 +310,7 @@ public static class SoundsSetupApi {
             if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, hwid, infPath, INSTALLFLAG_FORCE, out reboot)) {
                 int err = Marshal.GetLastWin32Error();
                 if (err != 0) {
-                    return "UpdateDriverForPlugAndPlayDevices failed: " + err;
+                    return "UpdateDriverForPlugAndPlayDevices failed: 0x" + err.ToString("X8");
                 }
             }
             return reboot ? "OK_REBOOT" : "OK";
@@ -205,34 +324,39 @@ public static class SoundsSetupApi {
     if (-not ([System.Management.Automation.PSTypeName]'SoundsSetupApi').Type) {
         Add-Type -TypeDefinition $code -Language CSharp
     }
-    $result = [SoundsSetupApi]::CreateAndInstall((Resolve-Path $InfPath).Path, $HardwareId)
-    return $result
+    return [SoundsSetupApi]::CreateAndInstall((Resolve-Path $InfPath).Path, $HardwareId)
 }
 
 Write-Host "Đang thêm driver vào Driver Store..."
 pnputil /add-driver $Inf /install | Out-Host
+$pnpExit = $LASTEXITCODE
+if ($pnpExit -ne 0) {
+    Write-Host "pnputil exit=$pnpExit — vẫn thử tạo thiết bị ROOT..."
+}
 
 $devcon = Find-Devcon
+$ok = $false
 if ($devcon) {
     Write-Host "Dùng devcon: $devcon"
     & $devcon install $Inf $HwId
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "devcon trả mã $LASTEXITCODE — thử SetupAPI..."
-        $r = Install-RootDeviceSetupApi -InfPath $Inf -HardwareId $HwId
-        Write-Host "SetupAPI: $r"
-    }
-} else {
-    Write-Host "Không thấy devcon — tạo thiết bị ROOT bằng SetupAPI..."
+    if ($LASTEXITCODE -eq 0) { $ok = $true }
+}
+
+if (-not $ok) {
+    Write-Host "Tạo thiết bị ROOT bằng SetupAPI..."
     $r = Install-RootDeviceSetupApi -InfPath $Inf -HardwareId $HwId
     Write-Host "SetupAPI: $r"
-    if ($r -notmatch '^OK') {
-        Write-Host ""
-        Write-Host "Cài thủ công: Device Manager → Action → Add legacy hardware → $Inf"
-        Write-Host "Hardware ID: $HwId"
-        exit 1
-    }
+    if ($r -match '^OK') { $ok = $true }
+}
+
+if (-not $ok) {
+    Write-Host ""
+    Write-Host "Tự động chưa xong. Cài thủ công:"
+    Write-Host "Device Manager → Action → Add legacy hardware → $Inf"
+    Write-Host "Hardware ID: $HwId"
+    exit 1
 }
 
 Write-Host ""
-Write-Host "Xong. Kiểm tra: Settings → System → Sound → Output/Input tìm Sounds Phone."
-Write-Host "Có thể cần rút/cắm tai nghe hoặc mở Sound settings để endpoint hiện đủ."
+Write-Host "Xong. Settings → System → Sound → tìm Sounds Phone / Sounds Phone Mic."
+Write-Host "Có thể cần mở Sound settings hoặc cắm/rút tai nghe một lần."
