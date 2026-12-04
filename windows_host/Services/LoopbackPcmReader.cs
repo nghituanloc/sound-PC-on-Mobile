@@ -70,13 +70,21 @@ public sealed class LoopbackPcmReader : IPcmSource
         try
         {
             using var enumerator = new MMDeviceEnumerator();
+            MMDevice? headphones = null;
+            MMDevice? speakers = null;
+            MMDevice? any = null;
             foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
             {
-                if (device.FriendlyName.Contains("Sounds Phone", StringComparison.OrdinalIgnoreCase))
-                {
-                    return device;
-                }
+                if (!device.FriendlyName.Contains("Sounds Phone", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                any ??= device;
+                // Ưu tiên Speakers (loopback ổn định hơn Headphones trên SYSVAD)
+                if (device.FriendlyName.Contains("Speaker", StringComparison.OrdinalIgnoreCase))
+                    speakers ??= device;
+                else if (device.FriendlyName.Contains("Headphone", StringComparison.OrdinalIgnoreCase))
+                    headphones ??= device;
             }
+            return speakers ?? headphones ?? any;
         }
         catch (Exception ex)
         {

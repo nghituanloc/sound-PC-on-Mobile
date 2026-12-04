@@ -150,8 +150,71 @@ if ($streamContent -notmatch "SoundsHookOnMicRead") {
         '(m_ToneGenerator\.GenerateSine\(m_pDmaBuffer\s*\+\s*bufferOffset,\s*runWrite\);)', `
         "SoundsHookOnMicRead(m_pDmaBuffer + bufferOffset, runWrite);"
 }
+
+# Quan trọng: mặc định g_DoNotCreateDataFiles=1 nên ReadBytes không chạy → ring trống.
+# Gọi SoundsHookOnRender ngoài nhánh dump file.
+if ($streamContent -notmatch "Sounds Phone: luôn ghi PCM vào ring") {
+    $oldBlock = @'
+        if (!g_DoNotCreateDataFiles)
+        {
+            // Read from buffer and write to a file.
+            ReadBytes(ByteDisplacement);
+        }
+'@
+    $newBlock = @'
+        // Sounds Phone: luôn ghi PCM vào ring (không phụ thuộc dump WAV)
+        {
+            ULONG soundsOffset = m_ullLinearPosition % m_ulDmaBufferSize;
+            ULONG soundsRemain = ByteDisplacement;
+            while (soundsRemain > 0)
+            {
+                ULONG soundsRun = min(soundsRemain, m_ulDmaBufferSize - soundsOffset);
+                SoundsHookOnRender(m_pDmaBuffer + soundsOffset, soundsRun, TRUE);
+                soundsOffset = (soundsOffset + soundsRun) % m_ulDmaBufferSize;
+                soundsRemain -= soundsRun;
+            }
+        }
+        if (!g_DoNotCreateDataFiles)
+        {
+            // Read from buffer and write to a file.
+            ReadBytes(ByteDisplacement);
+        }
+'@
+    if ($streamContent.Contains("if (!g_DoNotCreateDataFiles)")) {
+        # Khớp cả CRLF / LF
+        $pattern = 'if\s*\(\s*!g_DoNotCreateDataFiles\s*\)\s*\{\s*// Read from buffer and write to a file\.\s*ReadBytes\s*\(\s*ByteDisplacement\s*\)\s*;\s*\}'
+        $replaced = [regex]::Replace($streamContent, $pattern, {
+            param($m)
+            return $newBlock.TrimEnd()
+        }, 1)
+        if ($replaced -eq $streamContent) {
+            # Fallback: chèn trước if (!g_DoNotCreateDataFiles) gần ReadBytes
+            $idx = $streamContent.LastIndexOf("ReadBytes(ByteDisplacement)")
+            if ($idx -lt 0) { throw "Không tìm thấy ReadBytes(ByteDisplacement) để gắn hook bắt buộc" }
+            $ifIdx = $streamContent.LastIndexOf("if (!g_DoNotCreateDataFiles)", $idx)
+            if ($ifIdx -lt 0) { throw "Không tìm thấy if (!g_DoNotCreateDataFiles) trước ReadBytes" }
+            $streamContent = $streamContent.Insert($ifIdx, @"
+        // Sounds Phone: luôn ghi PCM vào ring (không phụ thuộc dump WAV)
+        {
+            ULONG soundsOffset = m_ullLinearPosition % m_ulDmaBufferSize;
+            ULONG soundsRemain = ByteDisplacement;
+            while (soundsRemain > 0)
+            {
+                ULONG soundsRun = min(soundsRemain, m_ulDmaBufferSize - soundsOffset);
+                SoundsHookOnRender(m_pDmaBuffer + soundsOffset, soundsRun, TRUE);
+                soundsOffset = (soundsOffset + soundsRun) % m_ulDmaBufferSize;
+                soundsRemain -= soundsRun;
+            }
+        }
+
+"@)
+        } else {
+            $streamContent = $replaced
+        }
+    }
+}
 Write-Utf8NoBom -Path $Stream -Value $streamContent
-Write-Host "Đã gắn ReadBytes/WriteBytes hook"
+Write-Host "Đã gắn ReadBytes/WriteBytes hook (+ luôn ghi ring)"
 
 # EndpointsCommon đã có AdditionalIncludeDirectories=.. ; chỉ thêm macro flat
 $EcVcx = Join-Path $Work "EndpointsCommon\EndpointsCommon.vcxproj"
