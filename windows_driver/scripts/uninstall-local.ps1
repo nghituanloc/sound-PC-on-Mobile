@@ -69,24 +69,18 @@ foreach ($b in $blocks) {
     $deleted++
 }
 
-# 3) Dọn service / Parameters nếu còn
-$svcNames = @(
-    'sysvad_componentizedaudiosample',
-    'SoundsPhone'
-)
-foreach ($svc in $svcNames) {
-    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
-    if (Test-Path $key) {
-        Write-Host "Xóa service registry: $svc"
-        try {
-            Stop-Service $svc -Force -ErrorAction SilentlyContinue
-            sc.exe delete $svc 2>&1 | Out-Host
-        } catch {}
-        Remove-Item -Path $key -Recurse -Force -ErrorAction SilentlyContinue
-    }
+# 3) Khong sc delete khi driver con load — de Windows don sau reboot
+# (sc delete khi dang RUNNING → 0x430 marked for deletion, cai lai that bai)
+$svcRunning = $false
+foreach ($svc in @('sysvad_componentizedaudiosample', 'SoundsPhone')) {
+    $q = sc.exe query $svc 2>&1 | Out-String
+    if ($q -match 'RUNNING') { $svcRunning = $true }
 }
 
 Write-Host ""
-Write-Host "Đã xử lý $($devs.Count) thiết bị ROOT/MEDIA, $deleted gói oem."
-Write-Host "Mở lại Settings → Sound: không còn Speakers/Headphones/SPDIF Sounds Phone."
-Write-Host "Cài lại bản Speakers+Mic: giải nén artifact SoundsPhone-driver rồi chạy install-local.ps1"
+Write-Host "Da xu ly $($devs.Count) thiet bi ROOT/MEDIA, $deleted goi oem."
+if ($svcRunning) {
+    Write-Host "Service driver van con trong bo nho. Hay KHOI DONG LAI may truoc khi cai lai."
+} else {
+    Write-Host "Co the cai lai ngay: install-local.ps1"
+}

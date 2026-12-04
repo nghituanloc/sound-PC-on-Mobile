@@ -362,7 +362,13 @@ if (-not $ok) {
 
 if (-not $ok) {
     Write-Host ""
-    Write-Host "Tự động chưa xong. Cài thủ công:"
+    if ($r -match '0x00000430' -or $r -match '0x430') {
+        Write-Host "Loi 0x430: service cu dang danh dau xoa (sau khi go driver)."
+        Write-Host "Can KHOI DONG LAI may, roi chay lai:"
+        Write-Host "  powershell -ExecutionPolicy Bypass -File .\install-local.ps1"
+        exit 2
+    }
+    Write-Host "Tu dong chua xong. Cai thu cong:"
     Write-Host "Device Manager → Action → Add legacy hardware → $Inf"
     Write-Host "Hardware ID: $HwId"
     exit 1
