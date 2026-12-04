@@ -46,9 +46,16 @@ class MainActivity : FlutterActivity() {
                             SoundsCrypto.setPairCode(pairCode)
                             ensureRuntimePermissions(mic, camera)
                             startMediaService(name, speaker, mic, camera, Prefs.pairCode(this))
+                            // Routing loa để service xử lý; tránh block MethodChannel.
                             if (speaker) {
-                                speakerRouter?.startWatching()
-                                speakerRouter?.forceSpeaker(micActive = mic)
+                                window.decorView.post {
+                                    try {
+                                        speakerRouter?.startWatching()
+                                        speakerRouter?.applyRouting(micActive = mic, force = true)
+                                    } catch (e: Exception) {
+                                        Log.e(TAG, "applyRouting sau start lỗi", e)
+                                    }
+                                }
                             }
                             Log.i(TAG, "startReceiver speaker=$speaker mic=$mic camera=$camera")
                             result.success(null)
@@ -106,13 +113,47 @@ class MainActivity : FlutterActivity() {
                                 action = AudioStreamService.ACTION_STOP
                             }
                             startService(intent)
-                            speakerRouter?.stopWatching()
-                            Log.i(TAG, "stopReceiver")
+                            // Trả lời Flutter ngay; stopWatching không chặn MethodChannel.
                             result.success(null)
+                            window.decorView.post {
+                                try {
+                                    speakerRouter?.stopWatching()
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "stopWatching lỗi", e)
+                                }
+                            }
+                            Log.i(TAG, "stopReceiver")
                         }
                         "forceSpeaker" -> {
-                            speakerRouter?.forceSpeaker(micActive = Prefs.enableMic(this))
+                            window.decorView.post {
+                                try {
+                                    speakerRouter?.forceSpeaker(micActive = Prefs.enableMic(this))
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "forceSpeaker lỗi", e)
+                                }
+                            }
                             result.success(null)
+                        }
+                        "getAudioOutputs" -> {
+                            val router = speakerRouter ?: SpeakerRouter(this)
+                            result.success(router.listOutputs())
+                        }
+                        "getAudioOutput" -> result.success(Prefs.audioOutput(this))
+                        "setAudioOutput" -> {
+                            val mode = call.argument<String>("mode") ?: Prefs.AUDIO_OUT_BUILTIN
+                            Prefs.setAudioOutput(this, mode)
+                            val saved = Prefs.audioOutput(this)
+                            speakerRouter?.applyRouting(
+                                micActive = Prefs.enableMic(this),
+                                force = true
+                            )
+                            val intent = Intent(this, AudioStreamService::class.java).apply {
+                                action = AudioStreamService.ACTION_UPDATE_AUDIO_OUT
+                                putExtra(AudioStreamService.EXTRA_AUDIO_OUTPUT, saved)
+                            }
+                            startService(intent)
+                            Log.i(TAG, "setAudioOutput=$saved")
+                            result.success(saved)
                         }
                         "getStatus" -> {
                             val map = AudioStreamService.statusMap().toMutableMap()
@@ -131,6 +172,7 @@ class MainActivity : FlutterActivity() {
                             map["pairCode"] = Prefs.pairCode(this)
                             map["paired"] = SoundsCrypto.hasKey() || Prefs.pairCode(this).isNotBlank()
                             map["transportMode"] = Prefs.transportMode(this)
+                            map["audioOutput"] = Prefs.audioOutput(this)
                             result.success(map)
                         }
                         "setTransportMode" -> {

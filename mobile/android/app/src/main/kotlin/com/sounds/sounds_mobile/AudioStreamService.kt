@@ -10,7 +10,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import java.net.DatagramPacket
@@ -20,6 +22,7 @@ import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,6 +32,13 @@ import kotlin.concurrent.thread
 
 class AudioStreamService : Service() {
     private val running = AtomicBoolean(false)
+    private val lifecycleLock = Any()
+    /** Tăng mỗi lần STOP — hủy startAll đang xếp hàng. */
+    private val lifecycleEpoch = AtomicInteger(0)
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sounds-svc-io").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var discoveryThread: Thread? = null
     private var audioThread: Thread? = null
     private var playThread: Thread? = null
@@ -64,15 +74,36 @@ class AudioStreamService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAll()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Không block main: ANR khi đóng camera/socket/AudioTrack.
+                val epoch = lifecycleEpoch.incrementAndGet()
+                ioExecutor.execute {
+                    try {
+                        synchronized(lifecycleLock) { stopAll() }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "stopAll nền lỗi", e)
+                    }
+                    mainHandler.post {
+                        if (lifecycleEpoch.get() != epoch) return@post
+                        try {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "stopForeground lỗi", e)
+                        }
+                        stopSelf()
+                    }
+                }
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_CHANNELS -> {
                 applyChannelExtras(intent)
-                applySenders()
-                updateNotification(currentNotifText())
+                ioExecutor.execute {
+                    try {
+                        synchronized(lifecycleLock) { applySenders() }
+                        mainHandler.post { updateNotification(currentNotifText()) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "UPDATE_CHANNELS lỗi", e)
+                    }
+                }
             }
             ACTION_UPDATE_TRANSPORT -> {
                 val mode = intent.getStringExtra(EXTRA_TRANSPORT_MODE)
@@ -107,6 +138,13 @@ class AudioStreamService : Service() {
                 }
                 Log.i(TAG, "Camera control facing=$facing rot=${cameraSender?.rotationDegrees()}")
             }
+            ACTION_UPDATE_AUDIO_OUT -> {
+                val mode = intent.getStringExtra(EXTRA_AUDIO_OUTPUT)
+                    ?: Prefs.audioOutput(this)
+                Prefs.setAudioOutput(this, mode)
+                speakerRouter?.applyRouting(micActive = enableMic, force = true)
+                Log.i(TAG, "Audio output=${Prefs.audioOutput(this)}")
+            }
             else -> {
                 deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME) ?: deviceName
                 applyChannelExtras(intent)
@@ -121,11 +159,43 @@ class AudioStreamService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                // startForeground phải gọi sớm trên main; phần nặng chạy nền.
                 if (!running.get()) {
+                    val epoch = lifecycleEpoch.get()
                     startForeground(NOTIF_ID, buildNotification(currentNotifText()))
-                    startAll()
+                    ioExecutor.execute {
+                        try {
+                            synchronized(lifecycleLock) {
+                                if (lifecycleEpoch.get() != epoch) {
+                                    Log.i(TAG, "Bỏ startAll vì đã STOP (epoch)")
+                                    return@execute
+                                }
+                                startAll()
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "startAll nền lỗi", e)
+                            running.set(false)
+                            mainHandler.post {
+                                try {
+                                    stopForeground(STOP_FOREGROUND_REMOVE)
+                                } catch (_: Exception) {
+                                }
+                                stopSelf()
+                            }
+                        }
+                    }
                 } else {
-                    applySenders()
+                    val epoch = lifecycleEpoch.get()
+                    ioExecutor.execute {
+                        try {
+                            synchronized(lifecycleLock) {
+                                if (lifecycleEpoch.get() != epoch) return@execute
+                                applySenders()
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "applySenders nền lỗi", e)
+                        }
+                    }
                 }
             }
         }
@@ -250,7 +320,15 @@ class AudioStreamService : Service() {
     }
 
     override fun onDestroy() {
-        stopAll()
+        try {
+            synchronized(lifecycleLock) { stopAll() }
+        } catch (e: Exception) {
+            Log.e(TAG, "onDestroy stopAll lỗi", e)
+        }
+        try {
+            ioExecutor.shutdownNow()
+        } catch (_: Exception) {
+        }
         if (instance === this) {
             instance = null
         }
@@ -260,7 +338,12 @@ class AudioStreamService : Service() {
     private fun startAll() {
         if (!running.compareAndSet(false, true)) return
         Log.i(TAG, "Bắt đầu receiver low-latency, tên=$deviceName, frame=${FRAME_MS}ms")
-        speakerRouter = SpeakerRouter(this).also { it.startWatching() }
+        speakerRouter = SpeakerRouter(this).also { router ->
+            router.startWatching()
+            router.setOnDevicesChanged {
+                router.applyRouting(micActive = enableMic, force = true)
+            }
+        }
 
         opusDecoder = OpusDecoder(SAMPLE_RATE, 2).also { decoder ->
             if (!decoder.start()) {
@@ -366,6 +449,7 @@ class AudioStreamService : Service() {
         audioThread = null
         playThread = null
         try {
+            speakerRouter?.attachTrack(null)
             audioTrack?.pause()
             audioTrack?.flush()
             audioTrack?.release()
@@ -412,19 +496,11 @@ class AudioStreamService : Service() {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        speakerRouter?.preferredSpeakerDevice()?.let { device ->
-            try {
-                audioTrack?.preferredDevice = device
-                Log.d(TAG, "AudioTrack preferredDevice=${device.productName}")
-            } catch (e: Exception) {
-                Log.e(TAG, "set preferredDevice lỗi", e)
-            }
-        }
-
         audioTrack?.play()
-        speakerRouter?.forceSpeaker(micActive = enableMic)
+        speakerRouter?.attachTrack(audioTrack)
+        speakerRouter?.applyRouting(micActive = enableMic, force = true)
         applyPlaybackVolume()
-        Log.i(TAG, "AudioTrack buffer=$bufferSize min=$minBuf")
+        Log.i(TAG, "AudioTrack buffer=$bufferSize min=$minBuf out=${Prefs.audioOutput(this)}")
     }
 
     private fun discoveryLoop() {
@@ -850,6 +926,7 @@ class AudioStreamService : Service() {
         const val ACTION_UPDATE_CHANNELS = "com.sounds.sounds_mobile.UPDATE_CHANNELS"
         const val ACTION_UPDATE_TRANSPORT = "com.sounds.sounds_mobile.UPDATE_TRANSPORT"
         const val ACTION_CAMERA_CONTROL = "com.sounds.sounds_mobile.CAMERA_CONTROL"
+        const val ACTION_UPDATE_AUDIO_OUT = "com.sounds.sounds_mobile.UPDATE_AUDIO_OUT"
         const val EXTRA_DEVICE_NAME = "deviceName"
         const val EXTRA_ENABLE_SPEAKER = "enableSpeaker"
         const val EXTRA_ENABLE_MIC = "enableMic"
@@ -859,6 +936,7 @@ class AudioStreamService : Service() {
         const val EXTRA_CAMERA_FACING = "cameraFacing"
         const val EXTRA_CAMERA_ROTATION = "cameraRotation"
         const val EXTRA_CAMERA_ROTATE_CW = "cameraRotateCw"
+        const val EXTRA_AUDIO_OUTPUT = "audioOutput"
         const val NOTIF_ID = 42
 
         const val MAGIC = 0x534E4453
@@ -910,7 +988,8 @@ class AudioStreamService : Service() {
                 "cameraRotation" to (svc?.cameraSender?.rotationDegrees() ?: 0),
                 "paired" to SoundsCrypto.hasKey(),
                 "decryptFails" to (svc?.decryptFails?.get() ?: 0L),
-                "transportMode" to (svc?.let { Prefs.transportMode(it) } ?: Prefs.TRANSPORT_WIFI)
+                "transportMode" to (svc?.let { Prefs.transportMode(it) } ?: Prefs.TRANSPORT_WIFI),
+                "audioOutput" to (svc?.let { Prefs.audioOutput(it) } ?: Prefs.AUDIO_OUT_BUILTIN)
             )
         }
 

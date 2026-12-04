@@ -22,10 +22,13 @@ public sealed class VirtualCamWriter : IDisposable
     private int _lastW;
     private int _lastH;
     private uint _seq;
+    private int _previewVersion;
 
     public bool IsAvailable { get; private set; }
     public string Status { get; private set; } = "Chưa mở shared memory cam";
     public event Action? FrameUpdated;
+    /// <summary>Tăng mỗi lần có JPEG mới — UI chỉ vẽ khi version đổi.</summary>
+    public int PreviewVersion => Volatile.Read(ref _previewVersion);
 
     public bool TryOpen()
     {
@@ -65,33 +68,33 @@ public sealed class VirtualCamWriter : IDisposable
             _lastW = width;
             _lastH = height;
         }
+        Interlocked.Increment(ref _previewVersion);
 
-        if (_view == null || jpeg.Length > MaxFrame)
+        if (_view != null && jpeg.Length <= MaxFrame)
         {
-            FrameUpdated?.Invoke();
-            return;
+            try
+            {
+                _view.Write(0, Magic);
+                _view.Write(4, 1u); // version
+                _view.Write(8, _seq++);
+                _view.Write(12, (uint)width);
+                _view.Write(16, (uint)height);
+                _view.Write(20, 1u); // JPEG
+                _view.Write(24, (uint)jpeg.Length);
+                _view.Write(28, (uint)Environment.TickCount64);
+                _view.Write(32, 0u);
+                _view.WriteArray(HeaderSize, jpeg, 0, jpeg.Length);
+                _readyEvent?.Set();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[VirtualCamWriter] Push lỗi: {ex.Message}");
+            }
         }
 
-        try
-        {
-            _view.Write(0, Magic);
-            _view.Write(4, 1u); // version
-            _view.Write(8, _seq++);
-            _view.Write(12, (uint)width);
-            _view.Write(16, (uint)height);
-            _view.Write(20, 1u); // JPEG
-            _view.Write(24, (uint)jpeg.Length);
-            _view.Write(28, (uint)Environment.TickCount64);
-            _view.Write(32, 0u);
-            _view.WriteArray(HeaderSize, jpeg, 0, jpeg.Length);
-            _readyEvent?.Set();
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[VirtualCamWriter] Push lỗi: {ex.Message}");
-        }
-
-        FrameUpdated?.Invoke();
+        // Không block luồng TCP — UI tự poll / BeginInvoke.
+        try { FrameUpdated?.Invoke(); }
+        catch (Exception ex) { Console.Error.WriteLine($"[VirtualCamWriter] FrameUpdated: {ex.Message}"); }
     }
 
     public BitmapImage? TryGetPreviewBitmap()
@@ -100,14 +103,17 @@ public sealed class VirtualCamWriter : IDisposable
         lock (_lock)
         {
             jpeg = _lastJpeg;
+            if (jpeg == null || jpeg.Length == 0) return null;
+            // Copy để decode không giữ lock lâu và không đụng mảng đang bị ghi đè.
+            jpeg = (byte[])jpeg.Clone();
         }
-        if (jpeg == null || jpeg.Length == 0) return null;
         try
         {
             var bmp = new BitmapImage();
             using var ms = new MemoryStream(jpeg);
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
             bmp.StreamSource = ms;
             bmp.EndInit();
             bmp.Freeze();

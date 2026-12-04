@@ -129,6 +129,44 @@ class SoundsBridge {
     }
   }
 
+  static Future<List<Map<String, dynamic>>> getAudioOutputs() async {
+    try {
+      final result = await _channel.invokeMethod<List>('getAudioOutputs');
+      if (result == null) return [];
+      return result
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    } catch (e, st) {
+      // ignore: avoid_print
+      print('[SoundsBridge] getAudioOutputs lỗi: $e\n$st');
+      return [];
+    }
+  }
+
+  static Future<String> getAudioOutput() async {
+    try {
+      final v = await _channel.invokeMethod<String>('getAudioOutput');
+      return v ?? 'builtin';
+    } catch (e, st) {
+      // ignore: avoid_print
+      print('[SoundsBridge] getAudioOutput lỗi: $e\n$st');
+      return 'builtin';
+    }
+  }
+
+  static Future<String> setAudioOutput(String mode) async {
+    try {
+      final v = await _channel.invokeMethod<String>('setAudioOutput', {
+        'mode': mode,
+      });
+      return v ?? mode;
+    } catch (e, st) {
+      // ignore: avoid_print
+      print('[SoundsBridge] setAudioOutput lỗi: $e\n$st');
+      rethrow;
+    }
+  }
+
   static Future<void> setStartOnBoot(bool enabled) async {
     try {
       await _channel.invokeMethod('setStartOnBoot', {'enabled': enabled});

@@ -32,6 +32,8 @@ public partial class MainWindow : Window
     private bool _suppressSettingsEvent;
     private PhoneEndpoint? _connectedPhone;
     private int _uiTick;
+    private int _camPreviewQueued;
+    private int _camPreviewShownVersion;
 
     public MainWindow()
     {
@@ -56,7 +58,8 @@ public partial class MainWindow : Window
         });
         _mic.StatusChanged += msg => Dispatcher.Invoke(() => MicStatusText.Text = FriendlyMicStatus(msg));
         _camera.StatusChanged += msg => Dispatcher.Invoke(() => CamStatusText.Text = FriendlyCamStatus(msg));
-        _camera.Writer.FrameUpdated += () => Dispatcher.Invoke(UpdateCameraPreview);
+        // BeginInvoke + bỏ frame thừa: tránh Dispatcher.Invoke đồng bộ làm tắc TCP cam (~30s đơ).
+        _camera.Writer.FrameUpdated += ScheduleCameraPreview;
         _discovery.PhonesChanged += () => Dispatcher.Invoke(OnPhonesChanged);
         _discovery.AuthFailed += ip => Dispatcher.Invoke(() =>
         {
@@ -70,8 +73,6 @@ public partial class MainWindow : Window
             UpdateMicWaveUi();
             if (++_uiTick % 20 == 0)
             {
-                FramesText.Text =
-                    $"Loa {_streamer.FramesSent}  Mic {_mic.FramesReceived}  Cam {_camera.FramesReceived}";
                 _discovery.PruneStale(TimeSpan.FromSeconds(10));
                 RefreshUsbStatus();
             }
@@ -314,8 +315,21 @@ public partial class MainWindow : Window
         CamStatusText.Text = _settings.EnableCamera ? FriendlyCamStatus(_camera.CamStatus) : "Tắt";
     }
 
+    private void ScheduleCameraPreview()
+    {
+        if (Interlocked.Exchange(ref _camPreviewQueued, 1) != 0) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref _camPreviewQueued, 0);
+            UpdateCameraPreview();
+        }, DispatcherPriority.Background);
+    }
+
     private void UpdateCameraPreview()
     {
+        var ver = _camera.Writer.PreviewVersion;
+        if (ver == _camPreviewShownVersion) return;
+        _camPreviewShownVersion = ver;
         var bmp = _camera.Writer.TryGetPreviewBitmap();
         if (bmp != null) CameraPreview.Source = bmp;
     }
@@ -509,7 +523,7 @@ public partial class MainWindow : Window
         try
         {
             PairQrImage.Source = _pairing.CreateQrBitmap();
-            PairHintText.Text = $"Quét mã  {_pairing.GetLocalIp()}";
+            PairHintText.Text = $"Quét QR IP {_pairing.GetLocalIp()}";
         }
         catch (Exception ex)
         {

@@ -59,10 +59,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _status = 'Nhập mã rồi Bắt đầu';
   String _host = '';
   String _pairCode = '';
-  int _frames = 0;
-  int _lost = 0;
-  int _micFrames = 0;
-  int _camFrames = 0;
+  String _audioOutput = 'builtin';
+  List<Map<String, dynamic>> _audioOutputs = const [];
   Timer? _poll;
   final TextEditingController _pairController = TextEditingController();
 
@@ -89,6 +87,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final boot = await SoundsBridge.getStartOnBoot();
     final savedCode = await SoundsBridge.getPairCode();
     final s = await SoundsBridge.getStatus();
+    final outs = await SoundsBridge.getAudioOutputs();
     if (!mounted) return;
     final running = s['running'] == true;
     final sessionActive = s['sessionActive'] == true;
@@ -104,6 +103,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _camera = s['enableCamera'] as bool? ?? false;
       _cameraFront = s['cameraFront'] as bool? ?? _cameraFront;
       _cameraRotation = s['cameraRotation'] as int? ?? _cameraRotation;
+      _audioOutput = (s['audioOutput'] as String?) ?? 'builtin';
+      _audioOutputs = outs;
       _pairCode = code;
       _pairController.text = _pairCode;
       if (running) {
@@ -281,45 +282,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() => _busy = true);
     try {
       if (_running) {
-        await SoundsBridge.stopReceiver();
-        await WakelockPlus.disable();
+        // Cập nhật UI ngay — service dừng nền, không chờ đóng camera/socket.
         _poll?.cancel();
         setState(() {
           _running = false;
           _linked = false;
+          _busy = false;
           _status = 'Đã dừng';
           _host = '';
         });
-      } else {
-        if (!Platform.isAndroid) {
-          setState(() => _status = 'Chỉ hỗ trợ Android');
-          return;
-        }
-        await SoundsBridge.setPairCode(code);
-        setState(() => _pairCode = code);
-        await SoundsBridge.startReceiver(
-          deviceName: Platform.localHostname,
-          enableSpeaker: _speaker,
-          enableMic: _mic,
-          enableCamera: _camera,
-          pairCode: code,
-        );
-        await WakelockPlus.enable();
-        if (_speaker) await SoundsBridge.forceSpeaker();
-        if (_startOnBoot) await SoundsBridge.requestBatteryOptimization();
-        _startStatusPoll();
-        setState(() {
-          _running = true;
-          _linked = false;
-          _status = _usbTransport ? 'Chờ PC (USB)' : 'Chờ PC';
-        });
+        unawaited(SoundsBridge.stopReceiver());
+        unawaited(WakelockPlus.disable());
+        return;
       }
+
+      if (!Platform.isAndroid) {
+        setState(() => _status = 'Chỉ hỗ trợ Android');
+        return;
+      }
+      await SoundsBridge.setPairCode(code);
+      setState(() {
+        _pairCode = code;
+        _running = true;
+        _linked = false;
+        _busy = false;
+        _status = _usbTransport ? 'Chờ PC (USB)' : 'Chờ PC';
+      });
+      _startStatusPoll();
+      // Service khởi động nền; tối ưu pin hỏi sau để không kẹt nút Bắt đầu.
+      unawaited(() async {
+        try {
+          await SoundsBridge.startReceiver(
+            deviceName: Platform.localHostname,
+            enableSpeaker: _speaker,
+            enableMic: _mic,
+            enableCamera: _camera,
+            pairCode: code,
+          );
+          unawaited(WakelockPlus.enable());
+          if (_speaker) unawaited(SoundsBridge.forceSpeaker());
+          if (_startOnBoot) {
+            unawaited(SoundsBridge.requestBatteryOptimization());
+          }
+        } catch (e) {
+          // ignore: avoid_print
+          print('[HomePage] startReceiver nền lỗi: $e');
+          if (!mounted) return;
+          setState(() {
+            _running = false;
+            _status = 'Lỗi kết nối';
+          });
+          _poll?.cancel();
+        }
+      }());
     } catch (e) {
       // ignore: avoid_print
       print('[HomePage] _toggle lỗi: $e');
       setState(() => _status = 'Lỗi kết nối');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _busy) setState(() => _busy = false);
     }
   }
 
@@ -336,19 +357,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _setAudioOutput(String mode) async {
+    try {
+      final saved = await SoundsBridge.setAudioOutput(mode);
+      final outs = await SoundsBridge.getAudioOutputs();
+      if (!mounted) return;
+      setState(() {
+        _audioOutput = saved;
+        _audioOutputs = outs;
+      });
+      if (_running && _speaker) {
+        await SoundsBridge.forceSpeaker();
+      }
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HomePage] _setAudioOutput lỗi: $e');
+    }
+  }
+
+  Future<void> _refreshAudioOutputs() async {
+    try {
+      final outs = await SoundsBridge.getAudioOutputs();
+      final mode = await SoundsBridge.getAudioOutput();
+      if (!mounted) return;
+      setState(() {
+        _audioOutputs = outs;
+        _audioOutput = mode;
+      });
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HomePage] _refreshAudioOutputs lỗi: $e');
+    }
+  }
+
+  int _statusPollCount = 0;
+
   Future<void> _refreshStatus() async {
     final s = await SoundsBridge.getStatus();
     if (!mounted) return;
+    _statusPollCount++;
+    if (_speaker && _statusPollCount % 8 == 0) {
+      // ~3.2s: cập nhật danh sách khi cắm/rút BT, tai nghe
+      unawaited(_refreshAudioOutputs());
+    }
     setState(() {
       final name = (s['hostName'] as String?) ?? '';
       _host = name;
-      _frames = (s['frames'] as int?) ?? 0;
-      _lost = (s['lost'] as int?) ?? 0;
-      _micFrames = (s['micFrames'] as int?) ?? 0;
-      _camFrames = (s['camFrames'] as int?) ?? 0;
       _cameraFront = s['cameraFront'] as bool? ?? _cameraFront;
       _cameraRotation = s['cameraRotation'] as int? ?? _cameraRotation;
       _usbTransport = (s['transportMode'] as String?) == 'usb';
+      _audioOutput = (s['audioOutput'] as String?) ?? _audioOutput;
       final serviceRunning = s['running'] == true;
       final linked = s['connected'] == true;
       if (serviceRunning != _running) _running = serviceRunning;
@@ -448,6 +506,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       child: Text(label),
+    );
+  }
+
+  Widget _audioOutChip({
+    required String id,
+    required String label,
+    required bool selected,
+    required bool available,
+  }) {
+    final active = selected && available;
+    return Material(
+      color: active
+          ? Colors.white.withValues(alpha: 0.22)
+          : Colors.white.withValues(alpha: available ? 0.08 : 0.04),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: available ? () => _setAudioOutput(id) : null,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(
+                alpha: available ? (active ? 1 : 0.75) : 0.35,
+              ),
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -628,8 +718,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         _switchRow(
                           title: 'Loa',
                           value: _speaker,
-                          onChanged: (v) => setState(() => _speaker = v),
+                          onChanged: (v) {
+                            setState(() => _speaker = v);
+                            if (v) _refreshAudioOutputs();
+                          },
                         ),
+                        if (_speaker) ...[
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Phát qua',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.7),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final o in (_audioOutputs.isEmpty
+                                  ? const [
+                                      {
+                                        'id': 'builtin',
+                                        'label': 'Loa máy',
+                                        'selected': true,
+                                        'available': true,
+                                      },
+                                      {
+                                        'id': 'system',
+                                        'label': 'Hệ thống',
+                                        'selected': false,
+                                        'available': true,
+                                      },
+                                    ]
+                                  : _audioOutputs))
+                                _audioOutChip(
+                                  id: (o['id'] as String?) ?? 'builtin',
+                                  label: (o['label'] as String?) ?? 'Loa máy',
+                                  selected: ((o['id'] as String?) ?? '') ==
+                                      _audioOutput,
+                                  available: o['available'] != false,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _audioOutput == 'builtin'
+                                ? 'Luôn loa ngoài điện thoại'
+                                : 'Theo thiết bị đã chọn',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.45),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                         _switchRow(
                           title: 'Mic',
                           value: _mic,
@@ -686,16 +833,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           value: _startOnBoot,
                           onChanged: _toggleBoot,
                         ),
-                        if (_running) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            'Loa $_frames  Mic $_micFrames  Cam $_camFrames',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.5),
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),

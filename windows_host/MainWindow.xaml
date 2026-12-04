@@ -2,144 +2,234 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Sounds Host"
-        Height="680" Width="520"
-        MinHeight="560" MinWidth="460"
+        Height="720" Width="580"
+        MinHeight="640" MinWidth="520"
         WindowStartupLocation="CenterScreen"
-        Background="#EEF2F6"
+        Background="#E6EDF4"
         StateChanged="Window_StateChanged"
         Closing="Window_Closing">
-  <Grid Margin="16">
+  <Window.Resources>
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#102A43"/>
+      <Setter Property="MinWidth" Value="96"/>
+      <Setter Property="Height" Value="36"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#243B53"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#BCCCDC"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="GhostButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#D9E2EC"/>
+      <Setter Property="Foreground" Value="#102A43"/>
+      <Setter Property="MinWidth" Value="88"/>
+      <Setter Property="Height" Value="36"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#CBD5E1"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#E2E8F0"/>
+          <Setter Property="Foreground" Value="#829AB1"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="DangerGhostButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#FCE8E8"/>
+      <Setter Property="Foreground" Value="#9B1C1C"/>
+      <Setter Property="MinWidth" Value="88"/>
+      <Setter Property="Height" Value="36"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#F8D0D0"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#F5F7FA"/>
+          <Setter Property="Foreground" Value="#829AB1"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SectionLabel" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#627D98"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
+    </Style>
+    <Style x:Key="MutedText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#627D98"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#102A43"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="18">
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+    <Grid Grid.Row="0" Margin="0,0,0,12">
       <StackPanel>
-        <TextBlock Text="Sounds" FontSize="28" FontWeight="Bold" Foreground="#102A43"
-                   Margin="0,0,0,14"/>
+        <TextBlock Text="Sounds" FontSize="26" FontWeight="Bold" Foreground="#102A43"/>
+        <TextBlock Text="Host loa mic camera" FontSize="12" Foreground="#829AB1" Margin="0,2,0,0"/>
+      </StackPanel>
+      <Border HorizontalAlignment="Right" VerticalAlignment="Center"
+              Background="#D9E2EC" CornerRadius="8" Padding="10,6" MaxWidth="260">
+        <TextBlock x:Name="UsbStatusText" FontSize="12" Foreground="#243B53"
+                   TextWrapping="Wrap" Text="USB đang kiểm tra"/>
+      </Border>
+    </Grid>
+
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" MinWidth="280"/>
+          <ColumnDefinition Width="200"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Liên kết -->
+        <Border Grid.Row="0" Grid.Column="0" Background="White" CornerRadius="12"
+                Padding="14" Margin="0,0,10,10">
+          <StackPanel>
+            <TextBlock Text="Liên kết" Style="{StaticResource SectionLabel}"/>
+            <ListBox x:Name="PhoneList" BorderThickness="1" BorderBrush="#D9E2EC"
+                     Background="#F7FAFC" MinHeight="72" MaxHeight="110"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+            <TextBlock x:Name="StreamStatusText" Style="{StaticResource MutedText}"
+                       Margin="0,8,0,0" Text="Đang tìm điện thoại"/>
+          </StackPanel>
+        </Border>
+
+        <!-- Preview camera cao, thẳng hàng liên kết + kênh -->
+        <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Background="#102A43"
+                CornerRadius="12" Margin="0,0,0,10" MinHeight="220" ClipToBounds="True">
+          <Grid>
+            <TextBlock Text="Camera" FontSize="12" Foreground="#829AB1"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image x:Name="CameraPreview" Stretch="UniformToFill"/>
+          </Grid>
+        </Border>
+
+        <!-- Kênh -->
+        <Border Grid.Row="1" Grid.Column="0" Background="White" CornerRadius="12"
+                Padding="14" Margin="0,0,10,10">
+          <StackPanel>
+            <TextBlock Text="Kênh" Style="{StaticResource SectionLabel}"/>
+
+            <Grid Margin="0,0,0,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="78"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox x:Name="EnableSpeakerCheck" Content="Loa"
+                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
+              <TextBlock Grid.Column="1" x:Name="SourceStatusText" Style="{StaticResource MutedText}"
+                         VerticalAlignment="Center" Text="Chưa sẵn sàng"/>
+            </Grid>
+
+            <Grid Margin="0,0,0,6">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="78"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox x:Name="EnableMicCheck" Content="Mic"
+                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
+              <TextBlock Grid.Column="1" x:Name="MicStatusText" Style="{StaticResource MutedText}"
+                         VerticalAlignment="Center" Text="Tắt"/>
+            </Grid>
+            <Border Background="#102A43" CornerRadius="8" Height="40" Padding="8,4" Margin="0,0,0,10">
+              <Grid>
+                <Canvas x:Name="MicWaveCanvas" ClipToBounds="True"/>
+                <TextBlock x:Name="MicLevelText" FontSize="11" Foreground="#9FB3C8"
+                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="78"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox x:Name="EnableCameraCheck" Content="Camera"
+                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
+              <TextBlock Grid.Column="1" x:Name="CamStatusText" Style="{StaticResource MutedText}"
+                         VerticalAlignment="Center" Text="Tắt"/>
+            </Grid>
+            <TextBlock x:Name="ChannelStatusText" Visibility="Collapsed"/>
+          </StackPanel>
+        </Border>
 
         <!-- Ghép cặp -->
-        <Border Background="White" Padding="14" CornerRadius="10" Margin="0,0,0,10">
+        <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                Background="White" CornerRadius="12" Padding="14" Margin="0,0,0,10">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="96"/>
+              <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel>
-              <TextBlock Text="Mã ghép" FontSize="12" Foreground="#829AB1"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Mã ghép" Style="{StaticResource SectionLabel}" Margin="0,0,0,4"/>
               <TextBlock x:Name="PairCodeText" FontSize="28" FontWeight="Bold"
-                         Foreground="#102A43" Margin="0,4,0,0" Text="········"/>
-              <TextBlock x:Name="PairHintText" FontSize="12" Foreground="#627D98"
-                         Margin="0,4,0,0" Text="Quét mã trên điện thoại"/>
-              <Button Content="Tạo mã mới" Height="30" Margin="0,10,0,0"
-                      HorizontalAlignment="Left" MinWidth="108"
-                      Click="RegeneratePair_Click"/>
+                         Foreground="#102A43" Text="········"/>
+              <TextBlock x:Name="PairHintText" Style="{StaticResource MutedText}"
+                         Margin="0,4,0,10" Text="Quét mã trên điện thoại"/>
+              <Button Content="Tạo mã mới" Style="{StaticResource GhostButton}"
+                      HorizontalAlignment="Left" Click="RegeneratePair_Click"/>
             </StackPanel>
-            <Border Grid.Column="1" Background="#F7FAFC" CornerRadius="8" Padding="4">
-              <Image x:Name="PairQrImage" Width="88" Height="88" Stretch="Uniform"/>
+            <Border Grid.Column="1" Background="#F0F4F8" CornerRadius="10"
+                    Padding="8" Margin="12,0,0,0" VerticalAlignment="Center">
+              <Image x:Name="PairQrImage" Width="100" Height="100" Stretch="Uniform"/>
             </Border>
           </Grid>
         </Border>
 
-        <!-- Kênh + trạng thái -->
-        <Border Background="White" Padding="14" CornerRadius="10" Margin="0,0,0,10">
+        <!-- Tuỳ chọn -->
+        <Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2"
+                Background="White" CornerRadius="12" Padding="14">
           <StackPanel>
-            <TextBlock Text="Kênh" FontSize="12" Foreground="#829AB1"/>
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-              <CheckBox x:Name="EnableSpeakerCheck" Content="Loa" Margin="0,0,18,0"
-                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
-              <CheckBox x:Name="EnableMicCheck" Content="Mic" Margin="0,0,18,0"
-                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
-              <CheckBox x:Name="EnableCameraCheck" Content="Camera"
-                        Checked="Channel_Changed" Unchecked="Channel_Changed"/>
-            </StackPanel>
-            <TextBlock x:Name="ChannelStatusText" Visibility="Collapsed"/>
-
-            <Grid Margin="0,14,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel>
-                <TextBlock Text="Loa" FontSize="12" Foreground="#829AB1"/>
-                <TextBlock x:Name="SourceStatusText" Text="Chưa sẵn sàng"
-                           Margin="0,2,0,0" Foreground="#243B53" TextWrapping="Wrap"/>
-              </StackPanel>
-              <StackPanel Grid.Column="1">
-                <TextBlock Text="Camera" FontSize="12" Foreground="#829AB1"/>
-                <TextBlock x:Name="CamStatusText" Text="Tắt"
-                           Margin="0,2,0,0" Foreground="#243B53" TextWrapping="Wrap"/>
-              </StackPanel>
-            </Grid>
-
-            <TextBlock Text="Mic" FontSize="12" Foreground="#829AB1" Margin="0,12,0,0"/>
-            <TextBlock x:Name="MicStatusText" Text="Tắt"
-                       Margin="0,2,0,6" Foreground="#243B53" TextWrapping="Wrap"/>
-            <Border Background="#102A43" CornerRadius="8" Height="48" Padding="8,6">
-              <Grid>
-                <Canvas x:Name="MicWaveCanvas" ClipToBounds="True"/>
-                <TextBlock x:Name="MicLevelText" Text=""
-                           FontSize="11" Foreground="#9FB3C8"
-                           HorizontalAlignment="Right" VerticalAlignment="Top"/>
-              </Grid>
-            </Border>
+            <TextBlock Text="Tuỳ chọn" Style="{StaticResource SectionLabel}"/>
+            <UniformGrid Columns="2">
+              <CheckBox x:Name="StartWithWindowsCheck" Content="Mở cùng Windows"
+                        Margin="0,0,8,8" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+              <CheckBox x:Name="StartMinimizedCheck" Content="Thu nhỏ khi mở"
+                        Margin="0,0,0,8" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+              <CheckBox x:Name="AutoConnectCheck" Content="Tự kết nối"
+                        Margin="0,0,8,8" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+              <CheckBox x:Name="PreferUsbCheck" Content="Ưu tiên USB"
+                        Margin="0,0,0,8" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+              <CheckBox x:Name="CloseToTrayCheck" Content="Chạy nền khi đóng"
+                        Margin="0,0,8,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+            </UniformGrid>
           </StackPanel>
         </Border>
-
-        <!-- Điện thoại + preview -->
-        <Grid Margin="0,0,0,10" MinHeight="148">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="148"/>
-          </Grid.ColumnDefinitions>
-          <Border Background="White" Padding="14" CornerRadius="10" Margin="0,0,8,0">
-            <DockPanel>
-              <TextBlock DockPanel.Dock="Top" Text="Điện thoại" FontSize="12" Foreground="#829AB1"/>
-              <TextBlock DockPanel.Dock="Bottom" x:Name="StreamStatusText"
-                         Margin="0,8,0,0" FontSize="12" Foreground="#627D98"
-                         Text="Đang tìm..." TextWrapping="Wrap"/>
-              <ListBox x:Name="PhoneList" Margin="0,8,0,0" BorderThickness="0"
-                       Background="Transparent" MinHeight="56"/>
-            </DockPanel>
-          </Border>
-          <Border Grid.Column="1" Background="#102A43" CornerRadius="10">
-            <Image x:Name="CameraPreview" Stretch="Uniform" Margin="4"/>
-          </Border>
-        </Grid>
-
-        <!-- Cài đặt -->
-        <Border Background="White" Padding="14" CornerRadius="10" Margin="0,0,0,4">
-          <StackPanel>
-            <TextBlock Text="Cài đặt" FontSize="12" Foreground="#829AB1"/>
-            <CheckBox x:Name="StartWithWindowsCheck" Content="Mở cùng Windows"
-                      Margin="0,10,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
-            <CheckBox x:Name="StartMinimizedCheck" Content="Thu nhỏ khi mở"
-                      Margin="0,8,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
-            <CheckBox x:Name="AutoConnectCheck" Content="Tự kết nối"
-                      Margin="0,8,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
-            <CheckBox x:Name="PreferUsbCheck" Content="Ưu tiên USB"
-                      Margin="0,8,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
-            <CheckBox x:Name="CloseToTrayCheck" Content="Chạy nền khi đóng"
-                      Margin="0,8,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
-            <TextBlock x:Name="UsbStatusText" Margin="0,10,0,0" FontSize="12"
-                       Foreground="#627D98" TextWrapping="Wrap" Text="USB: đang kiểm tra"/>
-          </StackPanel>
-        </Border>
-      </StackPanel>
+      </Grid>
     </ScrollViewer>
 
-    <Grid Grid.Row="1" Margin="0,12,0,0">
-      <TextBlock x:Name="FramesText" FontSize="12" Foreground="#829AB1"
-                 VerticalAlignment="Center" Text="Loa 0  Mic 0  Cam 0"/>
+    <Border Grid.Row="2" Background="White" CornerRadius="12" Padding="12,10" Margin="0,12,0,0">
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button Content="Làm mới" Width="88" Height="34" Margin="0,0,8,0"
+        <Button Content="Làm mới" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
                 Click="RefreshButton_Click"/>
-        <Button x:Name="ConnectButton" Content="Kết nối" Width="88" Height="34"
+        <Button x:Name="ConnectButton" Content="Kết nối" Style="{StaticResource PrimaryButton}"
                 Margin="0,0,8,0" Click="ConnectButton_Click"/>
-        <Button x:Name="DisconnectButton" Content="Ngắt" Width="88" Height="34"
+        <Button x:Name="DisconnectButton" Content="Ngắt" Style="{StaticResource DangerGhostButton}"
                 Click="DisconnectButton_Click" IsEnabled="False"/>
       </StackPanel>
-    </Grid>
+    </Border>
   </Grid>
 </Window>

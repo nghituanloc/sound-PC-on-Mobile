@@ -32,7 +32,7 @@ import kotlin.concurrent.thread
 
 /**
  * Camera2 JPEG → TCP Host:51204
- * Hỗ trợ đổi trước/sau và xoay 0/90/180/270.
+ * Callback chỉ copy nhanh rồi đóng Image; xoay/mirror làm trên luồng gửi để tránh kẹt Camera2.
  */
 class CameraSender(private val context: Context) {
     private val running = AtomicBoolean(false)
@@ -55,6 +55,8 @@ class CameraSender(private val context: Context) {
     private var sendThread: Thread? = null
     private val jpegQueue = ArrayDeque<ByteArray>()
     private val queueLock = Object()
+    private var lastSendMs = 0L
+    private var droppedBusy = 0L
 
     fun setHost(address: InetAddress?) {
         host.set(address)
@@ -111,6 +113,7 @@ class CameraSender(private val context: Context) {
         userRotation.set(Prefs.cameraRotation(context))
         frames.set(0)
         seq = 0
+        droppedBusy = 0
         cameraThread = HandlerThread("sounds-cam").also { it.start() }
         handler = Handler(cameraThread!!.looper)
         sendThread = thread(name = "sounds-cam-tcp", start = true) { tcpLoop() }
@@ -120,18 +123,33 @@ class CameraSender(private val context: Context) {
 
     fun stop() {
         running.set(false)
-        closeCameraOnly()
+        synchronized(queueLock) {
+            jpegQueue.clear()
+            queueLock.notifyAll()
+        }
+        // Đóng socket trước để tcpLoop thoát nhanh, không join lâu (tránh ANR).
         try {
             socket?.close()
         } catch (_: Exception) {
         }
         socket = null
+        val camHandler = handler
+        if (camHandler != null) {
+            camHandler.post {
+                closeCameraOnly()
+            }
+        } else {
+            closeCameraOnly()
+        }
+        try {
+            sendThread?.join(120)
+        } catch (_: Exception) {
+        }
+        sendThread = null
         cameraThread?.quitSafely()
         cameraThread = null
         handler = null
-        sendThread = null
-        synchronized(queueLock) { jpegQueue.clear() }
-        Log.i(TAG, "CameraSender stop")
+        Log.i(TAG, "CameraSender stop droppedBusy=$droppedBusy frames=${frames.get()}")
     }
 
     private fun closeCameraOnly() {
@@ -186,17 +204,21 @@ class CameraSender(private val context: Context) {
 
             frameWidth.set(size.width)
             frameHeight.set(size.height)
-            imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+            // Nhiều slot hơn vì callback trả Image ngay; vẫn acquireLatest để bỏ frame cũ.
+            imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 4)
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
                     val buf = image.planes[0].buffer
                     val bytes = ByteArray(buf.remaining())
                     buf.get(bytes)
-                    val processed = transformJpeg(bytes)
+                    // Không decode ở đây — trả buffer Camera2 ngay.
                     synchronized(queueLock) {
-                        if (jpegQueue.size > 2) jpegQueue.removeFirst()
-                        jpegQueue.addLast(processed)
+                        while (jpegQueue.size >= MAX_QUEUE) {
+                            jpegQueue.removeFirst()
+                            droppedBusy++
+                        }
+                        jpegQueue.addLast(bytes)
                         queueLock.notifyAll()
                     }
                 } finally {
@@ -253,7 +275,7 @@ class CameraSender(private val context: Context) {
                                 CaptureRequest.CONTROL_AF_MODE,
                                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                             )
-                            set(CaptureRequest.JPEG_QUALITY, 70.toByte())
+                            set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY.toByte())
                             set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
                         }
                         s.setRepeatingRequest(req.build(), null, handler)
@@ -271,7 +293,6 @@ class CameraSender(private val context: Context) {
     }
 
     private fun computeJpegOrientation(): Int {
-        // Điện thoại portrait: căn sensor + xoay người dùng
         val sensor = sensorOrientation.get()
         val user = userRotation.get()
         return if (useFront.get()) {
@@ -284,12 +305,14 @@ class CameraSender(private val context: Context) {
     private fun transformJpeg(src: ByteArray): ByteArray {
         val rot = userRotation.get()
         val front = useFront.get()
-        // JPEG_ORIENTATION đã set; vẫn xoay bitmap nếu cần đảm bảo đúng chiều trên PC
-        // Mirror cam trước cho tự nhiên (selfie)
+        // JPEG_ORIENTATION đã set; chỉ mirror cam trước (hoặc xoay thêm nếu cần).
         if (rot == 0 && !front) return src
 
         return try {
-            val bmp = BitmapFactory.decodeByteArray(src, 0, src.size) ?: return src
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bmp = BitmapFactory.decodeByteArray(src, 0, src.size, opts) ?: return src
             val matrix = Matrix()
             if (front) {
                 matrix.postScale(-1f, 1f)
@@ -300,12 +323,11 @@ class CameraSender(private val context: Context) {
             val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
             if (out !== bmp) bmp.recycle()
 
-            // Cập nhật kích thước sau xoay
             frameWidth.set(out.width)
             frameHeight.set(out.height)
 
-            val baos = ByteArrayOutputStream()
-            out.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+            val baos = ByteArrayOutputStream(src.size)
+            out.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
             out.recycle()
             baos.toByteArray()
         } catch (e: Exception) {
@@ -332,27 +354,41 @@ class CameraSender(private val context: Context) {
                     Thread.sleep(100)
                     continue
                 }
-                if (socket == null || socket?.isConnected != true) {
+                if (socket == null || socket?.isConnected != true || socket?.isClosed == true) {
                     try {
                         socket?.close()
                     } catch (_: Exception) {
                     }
-                    socket = Socket()
-                    socket!!.connect(InetSocketAddress(addr, CAMERA_PORT), 3000)
-                    socket!!.tcpNoDelay = true
+                    val s = Socket()
+                    s.tcpNoDelay = true
+                    s.sendBufferSize = 256 * 1024
+                    s.connect(InetSocketAddress(addr, CAMERA_PORT), 3000)
+                    socket = s
                     Log.i(TAG, "TCP camera tới $addr:$CAMERA_PORT")
                 }
 
-                val jpeg: ByteArray? = synchronized(queueLock) {
+                val raw: ByteArray? = synchronized(queueLock) {
                     if (jpegQueue.isEmpty()) {
-                        queueLock.wait(50)
+                        queueLock.wait(40)
                         null
                     } else {
-                        jpegQueue.removeFirst()
+                        // Chỉ lấy frame mới nhất — bỏ backlog để hết lag.
+                        var latest = jpegQueue.removeFirst()
+                        while (jpegQueue.isNotEmpty()) {
+                            latest = jpegQueue.removeFirst()
+                            droppedBusy++
+                        }
+                        latest
                     }
                 }
-                if (jpeg == null) continue
+                if (raw == null) continue
 
+                val now = System.currentTimeMillis()
+                val minGap = 1000L / FPS
+                val wait = minGap - (now - lastSendMs)
+                if (wait > 0) Thread.sleep(wait)
+
+                val jpeg = transformJpeg(raw)
                 putIntLE(header, 0, MAGIC)
                 header[4] = TYPE_VIDEO.toByte()
                 header[5] = VERSION.toByte()
@@ -367,8 +403,11 @@ class CameraSender(private val context: Context) {
                 out.write(header)
                 out.write(jpeg)
                 out.flush()
-                frames.incrementAndGet()
-                Thread.sleep(1000L / FPS)
+                lastSendMs = System.currentTimeMillis()
+                val n = frames.incrementAndGet()
+                if (n % 150L == 0L) {
+                    Log.i(TAG, "Cam gửi $n frame, droppedBusy=$droppedBusy qHint<=$MAX_QUEUE")
+                }
             } catch (e: Exception) {
                 if (running.get()) {
                     Log.e(TAG, "tcpLoop lỗi", e)
@@ -378,7 +417,7 @@ class CameraSender(private val context: Context) {
                     }
                     socket = null
                     try {
-                        Thread.sleep(500)
+                        Thread.sleep(400)
                     } catch (_: InterruptedException) {
                     }
                 }
@@ -395,7 +434,9 @@ class CameraSender(private val context: Context) {
         private const val VIDEO_HEADER = 20
         private const val WIDTH = 640
         private const val HEIGHT = 480
-        private const val FPS = 15
+        private const val FPS = 12
+        private const val JPEG_QUALITY = 60
+        private const val MAX_QUEUE = 2
 
         private fun putIntLE(buf: ByteArray, offset: Int, value: Int) {
             ByteBuffer.wrap(buf, offset, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(value)

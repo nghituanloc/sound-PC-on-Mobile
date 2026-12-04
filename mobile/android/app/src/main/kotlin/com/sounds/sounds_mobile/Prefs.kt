@@ -15,9 +15,18 @@ object Prefs {
     private const val KEY_PAIR_CODE = "pair_code"
     private const val KEY_SESSION = "session_active"
     private const val KEY_TRANSPORT = "transport_mode"
+    private const val KEY_AUDIO_OUT = "audio_output"
 
     const val TRANSPORT_WIFI = "wifi"
     const val TRANSPORT_USB = "usb"
+
+    /** Luôn phát loa ngoài điện thoại (mặc định). */
+    const val AUDIO_OUT_BUILTIN = "builtin"
+    /** Để Android tự chọn (BT / tai nghe nếu có). */
+    const val AUDIO_OUT_SYSTEM = "system"
+    const val AUDIO_OUT_WIRED = "wired"
+    const val AUDIO_OUT_BLUETOOTH = "bluetooth"
+    const val AUDIO_OUT_USB = "usb"
 
     private fun sp(context: Context) =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -105,4 +114,21 @@ object Prefs {
 
     fun isUsbTransport(context: Context): Boolean =
         transportMode(context) == TRANSPORT_USB
+
+    fun audioOutput(context: Context): String {
+        val v = sp(context).getString(KEY_AUDIO_OUT, AUDIO_OUT_BUILTIN) ?: AUDIO_OUT_BUILTIN
+        return normalizeAudioOutput(v)
+    }
+
+    fun setAudioOutput(context: Context, value: String) {
+        sp(context).edit().putString(KEY_AUDIO_OUT, normalizeAudioOutput(value)).apply()
+    }
+
+    fun normalizeAudioOutput(value: String): String = when (value) {
+        AUDIO_OUT_SYSTEM,
+        AUDIO_OUT_WIRED,
+        AUDIO_OUT_BLUETOOTH,
+        AUDIO_OUT_USB -> value
+        else -> AUDIO_OUT_BUILTIN
+    }
 }
