@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'pages/qr_scan_page.dart';
@@ -247,9 +248,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  /// Xin quyền mic/camera từ Flutter trước native, tránh hai dialog chồng nhau.
+  Future<bool> _ensureMediaPermissions({
+    required bool mic,
+    required bool camera,
+  }) async {
+    final need = <Permission>[];
+    if (mic) need.add(Permission.microphone);
+    if (camera) need.add(Permission.camera);
+    if (need.isEmpty) return true;
+
+    final statuses = await need.request();
+    for (final p in need) {
+      final s = statuses[p];
+      if (s == null || !s.isGranted) {
+        // ignore: avoid_print
+        print('[HomePage] chưa cấp quyền $p status=$s');
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _onChannelChanged() async {
     try {
       if (_running) {
+        final ok = await _ensureMediaPermissions(mic: _mic, camera: _camera);
+        if (!ok) {
+          if (!mounted) return;
+          setState(() => _status = 'Cần cấp quyền Mic/Camera trong Cài đặt');
+          return;
+        }
         await SoundsBridge.updateChannels(
           enableSpeaker: _speaker,
           enableMic: _mic,
@@ -301,6 +330,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       if (!Platform.isAndroid) {
         setState(() => _status = 'Chỉ hỗ trợ Android');
+        return;
+      }
+      final permitted = await _ensureMediaPermissions(
+        mic: _mic,
+        camera: _camera,
+      );
+      if (!permitted) {
+        setState(() {
+          _busy = false;
+          _status = 'Cần cấp quyền Mic/Camera trong Cài đặt';
+        });
         return;
       }
       await SoundsBridge.setPairCode(code);

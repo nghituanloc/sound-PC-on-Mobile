@@ -12,23 +12,37 @@ class QrScanPage extends StatefulWidget {
   State<QrScanPage> createState() => _QrScanPageState();
 }
 
-class _QrScanPageState extends State<QrScanPage> {
+class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   MobileScannerController? _controller;
   bool _handled = false;
   bool _ready = false;
+  bool _preparing = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _prepare();
   }
 
-  Future<void> _prepare() async {
-    try {
-      // Nhả camera stream (nếu đang Cam) trước khi mở scanner.
-      await SoundsBridge.pauseCameraForScan(true);
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Sau khi mở Cài đặt cấp quyền rồi quay lại.
+    if (state == AppLifecycleState.resumed &&
+        !_ready &&
+        _error != null &&
+        _error!.contains('Cài đặt')) {
+      _prepare();
+    }
+  }
 
+  Future<void> _prepare() async {
+    if (_preparing) return;
+    _preparing = true;
+    try {
+      // Xin quyền trước, một nguồn duy nhất (permission_handler).
+      // Không gọi native requestPermissions song song.
       var status = await Permission.camera.status;
       if (!status.isGranted) {
         status = await Permission.camera.request();
@@ -41,10 +55,16 @@ class _QrScanPageState extends State<QrScanPage> {
               ? 'Cần quyền camera. Mở Cài đặt để cấp quyền.'
               : 'Chưa cấp quyền camera';
           _ready = false;
+          _controller = null;
         });
         return;
       }
 
+      // Nhả camera stream (nếu đang Cam) trước khi mở scanner.
+      await SoundsBridge.pauseCameraForScan(true);
+      if (!mounted) return;
+
+      await _controller?.dispose();
       final controller = MobileScannerController(
         detectionSpeed: DetectionSpeed.normal,
         facing: CameraFacing.back,
@@ -62,7 +82,10 @@ class _QrScanPageState extends State<QrScanPage> {
       setState(() {
         _error = 'Không mở được camera';
         _ready = false;
+        _controller = null;
       });
+    } finally {
+      _preparing = false;
     }
   }
 
@@ -72,6 +95,7 @@ class _QrScanPageState extends State<QrScanPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller?.dispose();
     // Khôi phục cam stream nếu đang chạy.
     SoundsBridge.pauseCameraForScan(false);
@@ -127,7 +151,8 @@ class _QrScanPageState extends State<QrScanPage> {
             _ErrorPane(
               message: _error!,
               onRetry: _error!.contains('Cài đặt') ? _openSettings : _prepare,
-              retryLabel: _error!.contains('Cài đặt') ? 'Mở Cài đặt' : 'Thử lại',
+              retryLabel:
+                  _error!.contains('Cài đặt') ? 'Mở Cài đặt' : 'Thử lại',
             )
           else
             const Center(

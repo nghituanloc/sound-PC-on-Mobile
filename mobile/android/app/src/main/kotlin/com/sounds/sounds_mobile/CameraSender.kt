@@ -134,8 +134,23 @@ class CameraSender(private val context: Context) {
         }
         socket = null
         val camHandler = handler
+        val camThread = cameraThread
         if (camHandler != null) {
-            camHandler.post {
+            // Chờ closeCameraOnly chạy xong trước khi quit thread — tránh chiếm camera.
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val posted = camHandler.post {
+                try {
+                    closeCameraOnly()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (posted) {
+                try {
+                    latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                }
+            } else {
                 closeCameraOnly()
             }
         } else {
@@ -146,7 +161,11 @@ class CameraSender(private val context: Context) {
         } catch (_: Exception) {
         }
         sendThread = null
-        cameraThread?.quitSafely()
+        camThread?.quitSafely()
+        try {
+            camThread?.join(500)
+        } catch (_: Exception) {
+        }
         cameraThread = null
         handler = null
         Log.i(TAG, "CameraSender stop droppedBusy=$droppedBusy frames=${frames.get()}")

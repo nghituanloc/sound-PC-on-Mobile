@@ -135,18 +135,22 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "pauseCameraForScan" -> {
+                            // Không xin quyền ở đây: tránh xung đột với permission_handler
+                            // / MobileScanner (hai dialog quyền cùng lúc → thất bại).
                             val pause = call.argument<Boolean>("pause") ?: true
-                            ensureRuntimePermissions(mic = false, camera = true)
-                            val intent = Intent(this, AudioStreamService::class.java).apply {
-                                action = AudioStreamService.ACTION_PAUSE_CAMERA_FOR_SCAN
-                                putExtra(AudioStreamService.EXTRA_PAUSE_CAMERA, pause)
-                            }
-                            try {
-                                startService(intent)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "pauseCameraForScan startService: ${e.message}")
-                            }
-                            result.success(null)
+                            Thread({
+                                try {
+                                    AudioStreamService.instance?.pauseCameraForScanBlocking(pause)
+                                    if (pause) {
+                                        // Cho HAL camera kịp nhả trước khi scanner mở.
+                                        Thread.sleep(250)
+                                    }
+                                    runOnUiThread { result.success(null) }
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "pauseCameraForScan lỗi", e)
+                                    runOnUiThread { result.success(null) }
+                                }
+                            }, "sounds-pause-cam").start()
                         }
                         "getAudioOutputs" -> {
                             val router = speakerRouter ?: SpeakerRouter(this)

@@ -161,24 +161,7 @@ class AudioStreamService : Service() {
                 val pause = intent.getBooleanExtra(EXTRA_PAUSE_CAMERA, true)
                 ioExecutor.execute {
                     try {
-                        synchronized(lifecycleLock) {
-                            if (pause) {
-                                try {
-                                    cameraSender?.stop()
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Pause cam cho QR lỗi", e)
-                                }
-                                cameraSender = null
-                                Log.i(TAG, "Tạm dừng CameraSender để quét QR")
-                            } else if (enableCamera && running.get()) {
-                                if (cameraSender == null) {
-                                    cameraSender = CameraSender(this)
-                                }
-                                cameraSender?.setHost(hostAddress.get())
-                                cameraSender?.start()
-                                Log.i(TAG, "Khôi phục CameraSender sau quét QR")
-                            }
-                        }
+                        pauseCameraForScanBlocking(pause)
                     } catch (e: Exception) {
                         Log.e(TAG, "PAUSE_CAMERA_FOR_SCAN lỗi", e)
                     }
@@ -265,6 +248,28 @@ class AudioStreamService : Service() {
             Prefs.setEnableCamera(this, enableCamera)
         } else {
             enableCamera = Prefs.enableCamera(this)
+        }
+    }
+
+    /** Nhả/khôi phục CameraSender đồng bộ (chờ stop xong) để quét QR. */
+    fun pauseCameraForScanBlocking(pause: Boolean) {
+        synchronized(lifecycleLock) {
+            if (pause) {
+                try {
+                    cameraSender?.stop()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Pause cam cho QR lỗi", e)
+                }
+                cameraSender = null
+                Log.i(TAG, "Tạm dừng CameraSender để quét QR")
+            } else if (enableCamera && running.get()) {
+                if (cameraSender == null) {
+                    cameraSender = CameraSender(this)
+                }
+                cameraSender?.setHost(hostAddress.get())
+                cameraSender?.start()
+                Log.i(TAG, "Khôi phục CameraSender sau quét QR")
+            }
         }
     }
 
