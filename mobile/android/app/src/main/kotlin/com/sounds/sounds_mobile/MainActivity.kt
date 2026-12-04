@@ -134,6 +134,20 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
+                        "pauseCameraForScan" -> {
+                            val pause = call.argument<Boolean>("pause") ?: true
+                            ensureRuntimePermissions(mic = false, camera = true)
+                            val intent = Intent(this, AudioStreamService::class.java).apply {
+                                action = AudioStreamService.ACTION_PAUSE_CAMERA_FOR_SCAN
+                                putExtra(AudioStreamService.EXTRA_PAUSE_CAMERA, pause)
+                            }
+                            try {
+                                startService(intent)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "pauseCameraForScan startService: ${e.message}")
+                            }
+                            result.success(null)
+                        }
                         "getAudioOutputs" -> {
                             val router = speakerRouter ?: SpeakerRouter(this)
                             result.success(router.listOutputs())

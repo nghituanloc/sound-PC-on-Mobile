@@ -129,6 +129,16 @@ class SoundsBridge {
     }
   }
 
+  /// Tạm nhả camera stream để quét QR (tránh chiếm camera trên bản release).
+  static Future<void> pauseCameraForScan(bool pause) async {
+    try {
+      await _channel.invokeMethod('pauseCameraForScan', {'pause': pause});
+    } catch (e, st) {
+      // ignore: avoid_print
+      print('[SoundsBridge] pauseCameraForScan lỗi: $e\n$st');
+    }
+  }
+
   static Future<List<Map<String, dynamic>>> getAudioOutputs() async {
     try {
       final result = await _channel.invokeMethod<List>('getAudioOutputs');

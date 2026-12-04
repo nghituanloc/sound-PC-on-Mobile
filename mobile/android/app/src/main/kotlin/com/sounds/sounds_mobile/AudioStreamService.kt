@@ -157,6 +157,33 @@ class AudioStreamService : Service() {
                     }
                 }
             }
+            ACTION_PAUSE_CAMERA_FOR_SCAN -> {
+                val pause = intent.getBooleanExtra(EXTRA_PAUSE_CAMERA, true)
+                ioExecutor.execute {
+                    try {
+                        synchronized(lifecycleLock) {
+                            if (pause) {
+                                try {
+                                    cameraSender?.stop()
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Pause cam cho QR lỗi", e)
+                                }
+                                cameraSender = null
+                                Log.i(TAG, "Tạm dừng CameraSender để quét QR")
+                            } else if (enableCamera && running.get()) {
+                                if (cameraSender == null) {
+                                    cameraSender = CameraSender(this)
+                                }
+                                cameraSender?.setHost(hostAddress.get())
+                                cameraSender?.start()
+                                Log.i(TAG, "Khôi phục CameraSender sau quét QR")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "PAUSE_CAMERA_FOR_SCAN lỗi", e)
+                    }
+                }
+            }
             else -> {
                 deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME) ?: deviceName
                 applyChannelExtras(intent)
@@ -1034,7 +1061,9 @@ class AudioStreamService : Service() {
         const val ACTION_UPDATE_TRANSPORT = "com.sounds.sounds_mobile.UPDATE_TRANSPORT"
         const val ACTION_CAMERA_CONTROL = "com.sounds.sounds_mobile.CAMERA_CONTROL"
         const val ACTION_UPDATE_AUDIO_OUT = "com.sounds.sounds_mobile.UPDATE_AUDIO_OUT"
+        const val ACTION_PAUSE_CAMERA_FOR_SCAN = "com.sounds.sounds_mobile.PAUSE_CAMERA_FOR_SCAN"
         const val EXTRA_DEVICE_NAME = "deviceName"
+        const val EXTRA_PAUSE_CAMERA = "pauseCamera"
         const val EXTRA_ENABLE_SPEAKER = "enableSpeaker"
         const val EXTRA_ENABLE_MIC = "enableMic"
         const val EXTRA_ENABLE_CAMERA = "enableCamera"
