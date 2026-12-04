@@ -327,6 +327,17 @@ public static class SoundsSetupApi {
     return [SoundsSetupApi]::CreateAndInstall((Resolve-Path $InfPath).Path, $HardwareId)
 }
 
+# Gỡ bản cũ (nhiều endpoint / ROOT\MEDIA trùng) trước khi cài
+Write-Host "Dọn thiết bị Sounds Phone cũ..."
+Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+    $_.InstanceId -like 'ROOT\MEDIA\*' -or $_.InstanceId -like 'ROOT\SoundsPhone*' -or
+    ($_.FriendlyName -eq 'Sounds Phone' -and $_.Class -eq 'MEDIA')
+} | ForEach-Object {
+    Write-Host "  Remove $($_.InstanceId)"
+    try { Disable-PnpDevice -InstanceId $_.InstanceId -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    pnputil /remove-device "$($_.InstanceId)" 2>&1 | Out-Null
+}
+
 Write-Host "Đang thêm driver vào Driver Store..."
 pnputil /add-driver $Inf /install | Out-Host
 $pnpExit = $LASTEXITCODE
@@ -357,6 +368,14 @@ if (-not $ok) {
     exit 1
 }
 
+# Bật ghi PCM (bản CI cũ từng chặn bằng DoNotCreateDataFiles=1)
+$paramPath = "HKLM:\SYSTEM\CurrentControlSet\Services\sysvad_componentizedaudiosample\Parameters"
+if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\sysvad_componentizedaudiosample") {
+    New-Item -Path $paramPath -Force | Out-Null
+    New-ItemProperty -Path $paramPath -Name "DoNotCreateDataFiles" -PropertyType DWord -Value 0 -Force | Out-Null
+    Write-Host "DoNotCreateDataFiles=0"
+}
+
 Write-Host ""
-Write-Host "Xong. Settings → System → Sound → tìm Sounds Phone / Sounds Phone Mic."
-Write-Host "Có thể cần mở Sound settings hoặc cắm/rút tai nghe một lần."
+Write-Host "Xong. Settings → System → Sound → chỉ Speakers (Sounds Phone) và mic."
+Write-Host "Chọn Speakers (Sounds Phone) làm Default, phát nhạc, mở Sounds Host."

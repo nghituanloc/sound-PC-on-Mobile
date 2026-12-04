@@ -160,27 +160,28 @@ if (Test-Path $ico) {
     Copy-Item $ico $OutDir -Force
 }
 Copy-Item (Join-Path $PSScriptRoot "install-local.ps1") $OutDir -Force
+Copy-Item (Join-Path $PSScriptRoot "uninstall-local.ps1") $OutDir -Force
+Copy-Item (Join-Path $PSScriptRoot "enable-pcm-capture.ps1") $OutDir -Force
 
 $readme = @"
 # Sounds Phone driver (CI artifact)
 
-Gói build từ SYSVAD + overlay Sounds (test-signing).
+Gói Speakers + Mic (test-signing).
 
-## Cài trên máy bạn (Admin PowerShell)
+## Cài (Admin PowerShell)
 
 ``````powershell
 bcdedit /set testsigning on
-# Khởi động lại máy, rồi:
-cd <thư mục giải nén artifact>
+# Khoi dong lai, roi:
+powershell -ExecutionPolicy Bypass -File .\uninstall-local.ps1
 powershell -ExecutionPolicy Bypass -File .\install-local.ps1
+powershell -ExecutionPolicy Bypass -File .\enable-pcm-capture.ps1
 ``````
 
 Hardware ID: ROOT\SoundsPhone
-Endpoint loa: Sounds Phone
-Endpoint mic: Sounds Phone Mic
+Loa: Speakers (Sounds Phone)
+Mic: Sounds Phone Mic
 Control: \\.\SoundsPhone
-
-Host có thể dùng WASAPI loopback trên "Sounds Phone" nếu IOCTL chưa sẵn sàng.
 "@
 Write-Utf8NoBom -Path (Join-Path $OutDir "README.md") -Value $readme
 

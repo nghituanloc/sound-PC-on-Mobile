@@ -255,21 +255,8 @@ PENDPOINT_MINIPAIR  g_CaptureEndpoints[] =
     }
 }
 
-# Tắt endpoint động Bluetooth / USB headset
-$Vcx = Join-Path $Work "TabletAudioSample\TabletAudioSample.vcxproj"
-$vcxAgain = Get-Content $Vcx -Raw
-if ($vcxAgain -match 'SYSVAD_BTH_BYPASS') {
-    $vcxAgain = $vcxAgain -replace 'SYSVAD_BTH_BYPASS;', '' -replace 'SYSVAD_USB_SIDEBAND;', ''
-    Write-Utf8NoBom -Path $Vcx -Value $vcxAgain
-    Write-Host "Đã tắt SYSVAD_BTH_BYPASS / SYSVAD_USB_SIDEBAND"
-}
-$EcVcx2 = Join-Path $Work "EndpointsCommon\EndpointsCommon.vcxproj"
-$ec2 = Get-Content $EcVcx2 -Raw
-if ($ec2 -match 'SYSVAD_BTH_BYPASS') {
-    $ec2 = $ec2 -replace 'SYSVAD_BTH_BYPASS;', '' -replace 'SYSVAD_USB_SIDEBAND;', ''
-    Write-Utf8NoBom -Path $EcVcx2 -Value $ec2
-    Write-Host "Đã tắt BTH/USB macros trong EndpointsCommon"
-}
+# Giữ SYSVAD_BTH_BYPASS / SYSVAD_USB_SIDEBAND trong vcxproj (tránh lỗi link ifdef).
+# Endpoint BTH/USB không vào g_*Endpoints nên không hiện trong Sound.
 
 # --- Branding INF/INX + chỉ Speakers/MicIn interfaces ---
 Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
@@ -290,10 +277,10 @@ Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
 
     # Cắt [SYSVAD_SA.NT.Interfaces] còn Speakers + MicIn
     if ($inf2 -match '\[SYSVAD_SA\.NT\.Interfaces\]') {
-        $slimInterfaces = @'
+        $slimInterfaces = @"
 [SYSVAD_SA.NT.Interfaces]
 ;
-; Sounds Phone: chi Speakers (render) + MicIn (capture)
+; Sounds Phone: Speakers + MicIn only
 ;
 AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
 AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
@@ -307,7 +294,7 @@ AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
 AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
 AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
 
-'@
+"@
         $inf2 = [regex]::Replace($inf2,
             '(?s)\[SYSVAD_SA\.NT\.Interfaces\].*?(?=\[SYSVAD_SA\.NT\.Services\])',
             $slimInterfaces)
