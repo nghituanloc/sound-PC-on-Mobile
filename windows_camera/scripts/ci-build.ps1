@@ -29,6 +29,7 @@ $commonProps = @(
     "/p:Configuration=Release",
     "/p:Platform=x64",
     "/p:SignMode=Off",
+    "/p:DriverSignMode=Off",
     "/p:ApiValidator_Enable=false",
     "/p:InfVerif_Enable=false",
     "/p:SpectreMitigation=",
@@ -36,17 +37,25 @@ $commonProps = @(
     "/fl", "/flp:logfile=$LogDir\msbuild-cam.log;verbosity=normal"
 )
 
-$sln = Join-Path $Work "avscamera.sln"
+# Không build Package (Inf2Cat dễ fail vì rename) — chỉ sys + DMFT
 $sysProj = Join-Path $Work "sys\AvsCamera.vcxproj"
-if (Test-Path $sln) {
-    Write-Host "Building avscamera.sln..."
-    & $msbuild $sln @commonProps
-} else {
-    & $msbuild $sysProj @commonProps
+$dmftProj = Join-Path $Work "DMFT\AvsCameraDMFT.vcxproj"
+if (-not (Test-Path $sysProj)) { throw "Thiếu $sysProj" }
+
+Write-Host "Building DMFT..."
+if (Test-Path $dmftProj) {
+    & $msbuild $dmftProj @commonProps
+    if ($LASTEXITCODE -ne 0) {
+        if (Test-Path "$LogDir\msbuild-cam.log") { Get-Content "$LogDir\msbuild-cam.log" -Tail 60 }
+        throw "MSBuild DMFT thất bại $LASTEXITCODE"
+    }
 }
+
+Write-Host "Building SoundsPhoneCam.sys..."
+& $msbuild $sysProj @commonProps
 if ($LASTEXITCODE -ne 0) {
     if (Test-Path "$LogDir\msbuild-cam.log") { Get-Content "$LogDir\msbuild-cam.log" -Tail 80 }
-    throw "MSBuild camera thất bại $LASTEXITCODE"
+    throw "MSBuild camera sys thất bại $LASTEXITCODE"
 }
 
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
@@ -62,30 +71,45 @@ if (-not $sys) { throw "Không tìm thấy SoundsPhoneCam.sys / AvsCamera.sys" }
 Copy-Item $sys.FullName (Join-Path $OutDir "SoundsPhoneCam.sys") -Force
 Write-Host "SYS: $($sys.FullName)"
 
-$dll = Get-ChildItem $Work -Recurse -Filter "*DMFT*.dll" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$dll = @(
+    Get-ChildItem $Work -Recurse -Filter "SoundsPhoneCamDMFT.dll" -ErrorAction SilentlyContinue
+    Get-ChildItem $Work -Recurse -Filter "AvsCameraDMFT.dll" -ErrorAction SilentlyContinue
+) | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($dll) {
     Copy-Item $dll.FullName (Join-Path $OutDir "SoundsPhoneCamDMFT.dll") -Force
+    Write-Host "DMFT: $($dll.FullName)"
+} else {
+    Write-Host "Cảnh báo: không có DMFT.dll — INF sẽ bỏ CopyDMFT"
 }
 
-$inf = Get-ChildItem $Work -Recurse -Filter "AvsCamera.inf" -ErrorAction SilentlyContinue |
+# Ưu tiên INF đã stamp từ build sys
+$inf = Get-ChildItem $Work -Recurse -Include "avscamera.inf","AvsCamera.inf","SoundsPhoneCam.inf" -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\(x64|Release)\\' } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $inf) {
-    $inx = Get-ChildItem $Work -Recurse -Filter "avscamera.inx" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($inx) {
-        Copy-Item $inx.FullName (Join-Path $OutDir "SoundsPhoneCam.inf") -Force
-        Write-Host "Cảnh báo: dùng .inx làm INF"
-    } else {
-        throw "Không tìm thấy INF camera"
-    }
-} else {
-    $infText = Get-Content $inf.FullName -Raw
-    $infText = $infText -replace '(?m)^Catalog[Ff]ile\s*=\s*.+\r?\n', ''
-    $infText = $infText -replace 'AvsCamera\.sys', 'SoundsPhoneCam.sys'
-    $infText = $infText -replace 'AvsCameraDMFT\.dll', 'SoundsPhoneCamDMFT.dll'
-    Write-Utf8NoBom -Path (Join-Path $OutDir "SoundsPhoneCam.inf") -Value $infText
-    Write-Host "INF: $($inf.FullName)"
+    $inf = Get-ChildItem $Work -Recurse -Filter "avscamera.inx" -ErrorAction SilentlyContinue | Select-Object -First 1
 }
+if (-not $inf) { throw "Không tìm thấy INF camera" }
+
+$infText = Get-Content $inf.FullName -Raw
+$infText = $infText -replace '(?m)^Catalog[Ff]ile\s*=\s*.+\r?\n', ''
+$infText = $infText -replace 'AvsCamera\.sys', 'SoundsPhoneCam.sys'
+$infText = $infText -replace 'AvsCameraDMFT\.dll', 'SoundsPhoneCamDMFT.dll'
+$infText = $infText -replace '%13%\\AvsCamera\.sys', '%13%\SoundsPhoneCam.sys'
+$infText = $infText -replace '%13%\\AvsCameraDMFT\.dll', '%13%\SoundsPhoneCamDMFT.dll'
+
+if (-not (Test-Path (Join-Path $OutDir "SoundsPhoneCamDMFT.dll"))) {
+    # Gỡ DMFT khỏi INF nếu không có file
+    $infText = $infText -replace '(?m)^SoundsPhoneCamDMFT\.dll=1\s*\r?\n', ''
+    $infText = $infText -replace '(?m)^SoundsPhoneCamDMFT\.dll\s*\r?\n', ''
+    $infText = $infText -replace ',\s*AvsCamera\.CopyDMFT', ''
+    $infText = $infText -replace ',\s*AvsCamera\.CopyDMFT', ''
+    $infText = $infText -replace 'CopyFiles=AvsCamera\.CopySys,\s*AvsCamera\.CopyDMFT', 'CopyFiles=AvsCamera.CopySys'
+    $infText = $infText -replace 'CopyFiles=AvsCamera\.CopySys,AvsCamera\.CopyDMFT', 'CopyFiles=AvsCamera.CopySys'
+}
+
+Write-Utf8NoBom -Path (Join-Path $OutDir "SoundsPhoneCam.inf") -Value $infText
+Write-Host "INF: $($inf.FullName) → SoundsPhoneCam.inf"
 
 Copy-Item (Join-Path $PSScriptRoot "install-local.ps1") $OutDir -Force
 $readme = @"

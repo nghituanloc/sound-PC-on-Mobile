@@ -59,7 +59,7 @@ Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
     Write-Host "Đã brand $($_.Name)"
 }
 
-# TargetName SoundsPhoneCam
+# TargetName SoundsPhoneCam + DMFT
 $vcx = Join-Path $Work "sys\AvsCamera.vcxproj"
 if (Test-Path $vcx) {
     $c = Get-Content $vcx -Raw
@@ -69,6 +69,18 @@ if (Test-Path $vcx) {
     }
     Write-Utf8NoBom -Path $vcx -Value $c
     Write-Host "Đã đặt TargetName=SoundsPhoneCam"
+}
+
+$dmftVcx = Join-Path $Work "DMFT\AvsCameraDMFT.vcxproj"
+if (Test-Path $dmftVcx) {
+    $d = Get-Content $dmftVcx -Raw
+    $d = $d -replace '<TargetName>AvsCameraDMFT</TargetName>', '<TargetName>SoundsPhoneCamDMFT</TargetName>'
+    if ($d -notmatch '<TargetName>SoundsPhoneCamDMFT</TargetName>') {
+        $d = $d -replace '(</PropertyGroup>\s*<ItemDefinitionGroup)', "  <PropertyGroup><TargetName>SoundsPhoneCamDMFT</TargetName></PropertyGroup>`r`n`$1"
+    }
+    # INF/MFT AddReg có thể vẫn trỏ AvsCameraDMFT.dll — đã đổi trong .inx
+    Write-Utf8NoBom -Path $dmftVcx -Value $d
+    Write-Host "Đã đặt TargetName=SoundsPhoneCamDMFT"
 }
 
 Write-Host "Xong. Nguồn: $Work"
