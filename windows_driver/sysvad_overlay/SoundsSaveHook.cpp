@@ -2,6 +2,7 @@
   Hook PCM SYSVAD:
   - Render → ring (Host READ)
   - Mic capture ← ring (Host WRITE); WaveRT capture đọc từ ring
+  - Control device \\.\SoundsPhone (chain IRP với PortCls, không ghi đè dispatch)
 --*/
 
 #include "SoundsSaveHook.h"
@@ -14,6 +15,10 @@ static PDEVICE_OBJECT g_ControlDevice = NULL;
 static UNICODE_STRING g_Symlink = {};
 static BOOLEAN g_ControlReady = FALSE;
 
+static PDRIVER_DISPATCH g_PrevCreate = NULL;
+static PDRIVER_DISPATCH g_PrevClose = NULL;
+static PDRIVER_DISPATCH g_PrevDeviceControl = NULL;
+
 extern "C" DRIVER_DISPATCH SoundsControlCreate;
 extern "C" DRIVER_DISPATCH SoundsControlClose;
 extern "C" DRIVER_DISPATCH SoundsControlIoctl;
@@ -23,12 +28,14 @@ SoundsHookInitRing(VOID)
 {
     NTSTATUS status = SoundsRingInit(&g_RenderRing, SOUNDS_RING_BYTES);
     if (!NT_SUCCESS(status)) {
+        DbgPrint("SoundsPhone: SoundsRingInit render failed 0x%08X\n", status);
         return status;
     }
     g_RenderReady = TRUE;
 
     status = SoundsRingInit(&g_MicRing, SOUNDS_MIC_RING_BYTES);
     if (!NT_SUCCESS(status)) {
+        DbgPrint("SoundsPhone: SoundsRingInit mic failed 0x%08X\n", status);
         SoundsRingDestroy(&g_RenderRing);
         g_RenderReady = FALSE;
         return status;
@@ -101,11 +108,19 @@ SoundsControlCreate(
     _Inout_ PIRP Irp
     )
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
-    Irp->IoStatus.Status = STATUS_SUCCESS;
+    if (DeviceObject == g_ControlDevice) {
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+    if (g_PrevCreate != NULL) {
+        return g_PrevCreate(DeviceObject, Irp);
+    }
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_SUCCESS;
+    return STATUS_INVALID_DEVICE_REQUEST;
 }
 
 NTSTATUS
@@ -114,7 +129,15 @@ SoundsControlClose(
     _Inout_ PIRP Irp
     )
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
+    if (DeviceObject == g_ControlDevice) {
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+    if (g_PrevClose != NULL) {
+        return g_PrevClose(DeviceObject, Irp);
+    }
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -127,7 +150,16 @@ SoundsControlIoctl(
     _Inout_ PIRP Irp
     )
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
+    if (DeviceObject != g_ControlDevice) {
+        if (g_PrevDeviceControl != NULL) {
+            return g_PrevDeviceControl(DeviceObject, Irp);
+        }
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
     NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
     ULONG_PTR info = 0;
@@ -244,21 +276,29 @@ SoundsHookCreateControl(
         FALSE,
         &g_ControlDevice);
     if (!NT_SUCCESS(status)) {
+        DbgPrint("SoundsPhone: IoCreateDevice failed 0x%08X\n", status);
         return status;
     }
 
     status = IoCreateSymbolicLink(&g_Symlink, &deviceName);
     if (!NT_SUCCESS(status)) {
+        DbgPrint("SoundsPhone: IoCreateSymbolicLink failed 0x%08X\n", status);
         IoDeleteDevice(g_ControlDevice);
         g_ControlDevice = NULL;
         return status;
     }
 
+    /* Chain PortCls dispatch — không ghi đè hoàn toàn */
+    g_PrevCreate = DriverObject->MajorFunction[IRP_MJ_CREATE];
+    g_PrevClose = DriverObject->MajorFunction[IRP_MJ_CLOSE];
+    g_PrevDeviceControl = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
     DriverObject->MajorFunction[IRP_MJ_CREATE] = SoundsControlCreate;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = SoundsControlClose;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = SoundsControlIoctl;
+
     g_ControlDevice->Flags &= ~DO_DEVICE_INITIALIZING;
     g_ControlReady = TRUE;
+    DbgPrint("SoundsPhone: control device ready\n");
     return STATUS_SUCCESS;
 }
 

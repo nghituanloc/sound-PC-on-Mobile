@@ -8,4 +8,4 @@ Driver audio ảo đầy đủ (hiện trong Sound output) được xây bằng 
 2. PCM render ghi vào ring buffer thay vì (hoặc ngoài) file WAV
 3. Thêm control device `\\.\SoundsPhone` + `IOCTL_SOUNDS_READ_PCM`
 
-Chạy `..\scripts\fetch_and_patch.ps1` từ máy đã cài Git + WDK.
+Chạy `..\scripts\fetch_and_patch.ps1` (tự ghép hook) rồi `..\scripts\ci-build.ps1`, hoặc lấy artifact từ GitHub Actions.

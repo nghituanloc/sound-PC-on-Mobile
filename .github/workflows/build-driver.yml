@@ -1,0 +1,72 @@
+name: Build Sounds Phone driver
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "windows_driver/**"
+      - ".github/workflows/build-driver.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Ensure WDK VS integration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $vsix = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Vsix\VS2022" -Recurse -Filter "WDK.vsix" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($vsix) {
+            Write-Host "Found $($vsix.FullName)"
+            $installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\resources\app\ServiceHub\Services\Microsoft.VisualStudio.Setup.Service\VSIXInstaller.exe"
+            if (-not (Test-Path $installer)) {
+              $installer = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\VSIXInstaller.exe"
+            }
+            if (Test-Path $installer) {
+              & $installer /quiet /admin $vsix.FullName
+              Write-Host "VSIXInstaller exit: $LASTEXITCODE"
+            }
+          } else {
+            Write-Host "WDK.vsix not found —Rely on preinstalled toolset"
+          }
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10" -ErrorAction SilentlyContinue | Select-Object Name
+          $toolset = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Microsoft\VC\v*\Platforms\x64\PlatformToolsets\WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue
+          if ($toolset) {
+            Write-Host "Toolset OK: $($toolset.FullName)"
+          } else {
+            Write-Host "WARNING: WindowsKernelModeDriver10.0 toolset not listed"
+          }
+
+      - name: Build driver package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location "$env:GITHUB_WORKSPACE\windows_driver\scripts"
+          powershell -ExecutionPolicy Bypass -File .\ci-build.ps1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundsPhone-driver
+          path: windows_driver/build/package/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload dist zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundsPhone-driver-bin-zip
+          path: dist/SoundsPhone-driver-bin.zip
+          if-no-files-found: error
+          retention-days: 30

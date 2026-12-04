@@ -1,73 +1,73 @@
 # Cài đặt driver Sounds Phone (Windows)
 
-Driver tạo thiết bị output **Sounds Phone** trong menu Sound output (Win + Ctrl + V).
+Driver tạo thiết bị output **Sounds Phone** và input **Sounds Phone Mic**.
 
-## Yêu cầu
+## Cách nhanh: tải artifact CI (khuyến nghị)
 
-- Windows 10/11 x64
-- Visual Studio 2022 (Desktop development with C++)
-- [Windows Driver Kit (WDK)](https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk) khớp phiên bản SDK
-- Git
-- Quyền Administrator
+1. Vào GitHub Actions workflow **Build Sounds Phone driver**, tải artifact `SoundsPhone-driver` (hoặc `SoundsPhone-driver-bin-zip`).
+2. Giải nén vào một thư mục.
+3. Mở **PowerShell Administrator**:
 
-## 1. Bật test-signing (máy dev)
-
-Mở **Command Prompt / PowerShell Administrator**:
-
-```bat
+```powershell
 bcdedit /set testsigning on
 ```
 
-Khởi động lại máy. Màn hình có thể hiện watermark "Test Mode".
+4. Khởi động lại máy (màn hình có thể hiện "Test Mode").
+5. Trong thư mục artifact (Admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-local.ps1
+```
+
+6. Vào **Settings → System → Sound**, chọn **Sounds Phone** / **Sounds Phone Mic**.
+
+CI không thay được bước cắm tai nghe / mở Sound settings / Zoom trên máy thật.
 
 > Production cần chứng chỉ EV Code Signing để tắt test-signing.
 
-## 2. Lấy nguồn SYSVAD và áp overlay
+## Cách build tay (WDK trên máy)
+
+### Yêu cầu
+
+- Windows 10/11 x64
+- Visual Studio 2022 (Desktop development with C++)
+- [Windows Driver Kit (WDK)](https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk) khớp SDK
+- Git
+- Quyền Administrator
+
+### Build
 
 ```powershell
 cd windows_driver\scripts
+powershell -ExecutionPolicy Bypass -File .\ci-build.ps1
+```
+
+Hoặc chỉ chuẩn bị nguồn rồi mở VS:
+
+```powershell
 powershell -ExecutionPolicy Bypass -File .\fetch_and_patch.ps1
 ```
 
-Thư mục build nằm tại `windows_driver\build\sysvad`.
+Script tự ghép: `ringbuffer`, `SoundsSaveHook`, DriverEntry, ReadBytes/WriteBytes, brand INF.
 
-## 3. Ghép hook PCM
+Kết quả: `windows_driver\build\package\` và `dist\SoundsPhone-driver-bin.zip`.
 
-Trong project SYSVAD (Visual Studio + WDK):
+### Cài
 
-1. Thêm vào project: `ringbuffer.c`, `SoundsSaveHook.cpp`, `sounds_ioctl.h`, `ringbuffer.h`, `SoundsSaveHook.h`
-2. Trong `DriverEntry` (sau init PortCls):
-   - `SoundsHookInitRing()`
-   - `SoundsHookCreateControl(DriverObject)`
-3. Trong đường render PCM của WaveRT stream (khi Audio Engine đẩy buffer), gọi:
-   - `SoundsHookOnRender(buffer, length, TRUE)`
-4. Khi stream dừng: `SoundsHookOnRender(NULL, 0, FALSE)`
-5. Capture mic: thay GenerateSine bằng `SoundsHookOnMicRead(buffer, length)` — xem `sysvad_overlay/MicCaptureHook.md`
-6. Friendly name capture: **Sounds Phone Mic**
-7. Trong unload: `SoundsHookDeleteControl()` rồi `SoundsHookDestroyRing()`
-
-Build cấu hình **x64 / Release** → ra `SoundsPhone.sys` (đổi tên output nếu cần).
-
-## 4. Cài driver
-
-Copy `SoundsPhone.sys` cạnh `windows_driver\SoundsPhone.inf`, rồi (Admin):
-
-```bat
-pnputil /add-driver SoundsPhone.inf /install
+```powershell
+cd ..\build\package
+powershell -ExecutionPolicy Bypass -File .\install-local.ps1
 ```
 
-Hoặc tạo thiết bị root:
+Hardware ID: `ROOT\SoundsPhone`
 
-```bat
-devcon install SoundsPhone.inf ROOT\SoundsPhone
-```
-
-## 5. Kiểm tra
+## Kiểm tra
 
 1. Output: **Win + Ctrl + V** → **Sounds Phone**
 2. Input: Settings → Sound → Input → **Sounds Phone Mic**
-3. Host ghi mic qua `IOCTL_SOUNDS_WRITE_MIC` trên `\\.\SoundsPhone`
-4. Zoom/Teams chọn Sounds Phone Mic làm microphone
+3. Host: `\\.\SoundsPhone` (`IOCTL_SOUNDS_READ_PCM` / `IOCTL_SOUNDS_WRITE_MIC`)
+4. Host cũng có thể loopback WASAPI trên thiết bị tên chứa "Sounds Phone"
+5. Zoom/Teams chọn Sounds Phone Mic làm microphone
 
 ## Gỡ cài
 
@@ -84,7 +84,6 @@ bcdedit /set testsigning off
 
 ## Lưu ý
 
-- Driver kernel là phần phức tạp nhất; overlay SYSVAD là đường đi khuyến nghị.
-- Nếu chưa build được driver, Host vẫn nhận mic UDP (log) nhưng Zoom chưa thấy thiết bị mic.
+- Overlay SYSVAD là đường đi khuyến nghị; stub `SoundsPhone.inf` trong repo không đủ topology nếu thiếu bản build CI.
 - Firewall UDP **51200–51203**, TCP **51204**.
 - Webcam: [cai-dat-camera.md](cai-dat-camera.md)

@@ -1,8 +1,14 @@
 #pragma once
 
 #include <ntddk.h>
+
+#if defined(SOUNDS_FLAT_INCLUDES)
+#include "sounds_ioctl.h"
+#include "ringbuffer.h"
+#else
 #include "../include/sounds_ioctl.h"
 #include "../src/ringbuffer.h"
+#endif
 
 NTSTATUS SoundsHookInitRing(VOID);
 VOID SoundsHookDestroyRing(VOID);

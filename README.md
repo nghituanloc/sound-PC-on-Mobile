@@ -37,9 +37,10 @@ WiFi vẫn dùng như cũ (cùng LAN).
 Thư mục [`dist/`](dist/):
 
 - `Sounds-1.0.0.apk` — cài app Android
-- `SoundsPhone-driver.zip` — gói INF/icon/nguồn driver (build `.sys` bằng WDK)
+- `SoundsPhone-driver.zip` — gói INF/icon/nguồn driver (build tay bằng WDK)
+- `SoundsPhone-driver-bin.zip` — binary từ GitHub Actions (sau khi workflow **Build Sounds Phone driver** chạy xong)
 
-Chi tiết: [dist/README.md](dist/README.md)
+Cài thử driver: bật test-signing → tải artifact → `install-local.ps1`. Chi tiết: [docs/cai-dat-driver.md](docs/cai-dat-driver.md) · [dist/README.md](dist/README.md)
 
 ## Chạy nhanh (dev)
 
