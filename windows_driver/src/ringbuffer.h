@@ -6,6 +6,10 @@
 
 #include "../include/sounds_ioctl.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct _SOUNDS_RING_BUFFER {
     PUCHAR Buffer;
     SIZE_T Capacity;
@@ -27,3 +31,7 @@ SIZE_T SoundsRingRead(_Inout_ PSOUNDS_RING_BUFFER Ring, _Out_writes_bytes_(Lengt
 VOID SoundsRingGetStats(_In_ PSOUNDS_RING_BUFFER Ring, _Out_ PSOUNDS_STATS Stats);
 VOID SoundsRingSetActive(_Inout_ PSOUNDS_RING_BUFFER Ring, _In_ BOOLEAN Active);
 VOID SoundsRingReset(_Inout_ PSOUNDS_RING_BUFFER Ring);
+
+#ifdef __cplusplus
+}
+#endif
