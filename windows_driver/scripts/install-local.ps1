@@ -50,6 +50,57 @@ if (-not $ts) {
 }
 Write-Host "testsigning: đang bật"
 
+function Prepare-InfForInstall {
+    param([string]$InfPath, [string]$PackageDir)
+    $inf = Get-Content $InfPath -Raw
+    $changed = $false
+
+    # Bỏ CatalogFile nếu không có .cat (test-signing)
+    if ($inf -match '(?m)^CatalogFile\s*=\s*(.+)$') {
+        $catName = $Matches[1].Trim()
+        if (-not (Test-Path (Join-Path $PackageDir $catName))) {
+            $inf = $inf -replace '(?m)^CatalogFile\s*=\s*.+\r?\n', ''
+            $changed = $true
+            Write-Host "Đã bỏ CatalogFile ($catName không có trong gói)."
+        }
+    }
+
+    # Bỏ mọi file trong SourceDisksFiles nếu thiếu trên đĩa
+    $missing = @()
+    foreach ($m in [regex]::Matches($inf, '(?m)^([A-Za-z0-9_\-\.]+)=222\s*$')) {
+        $fname = $m.Groups[1].Value
+        if (-not (Test-Path (Join-Path $PackageDir $fname))) {
+            $missing += $fname
+        }
+    }
+    foreach ($fname in $missing) {
+        Write-Host "Thiếu $fname — gỡ khỏi INF."
+        $esc = [regex]::Escape($fname)
+        $inf = $inf -replace "(?im)^$esc=222\s*\r?\n", ''
+        $inf = $inf -replace "(?im)^$esc=SignatureAttributes\.\w+\s*\r?\n", ''
+        $inf = $inf -replace "(?im)^$esc\s*\r?\n", ''
+        $changed = $true
+    }
+
+    if ($missing.Count -gt 0) {
+        $inf = $inf -replace 'CopyFiles=SYSVAD_SA\.CopyList,KEYWORDDETECTORCONTOSOADAPTER\.CopyList', 'CopyFiles=SYSVAD_SA.CopyList'
+        $inf = $inf -replace 'AddReg=SYSVAD_SA\.AddReg,KEYWORDDETECTORCONTOSOADAPTER\.AddReg', 'AddReg=SYSVAD_SA.AddReg'
+        $changed = $true
+    }
+
+    if ($changed) {
+        $bak = "$InfPath.orig"
+        if (-not (Test-Path $bak)) {
+            Copy-Item $InfPath $bak -Force
+        }
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($InfPath, $inf, $utf8)
+        Write-Host "Đã chuẩn hóa INF để cài test-signing."
+    }
+}
+
+Prepare-InfForInstall -InfPath $Inf -PackageDir $Here
+
 function Find-Devcon {
     $candidates = @(
         "${env:ProgramFiles(x86)}\Windows Kits\10\Tools\*\x64\devcon.exe",

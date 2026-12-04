@@ -127,8 +127,19 @@ if (-not $infCandidates) {
     }
 } else {
     $inf = $infCandidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    Copy-Item $inf.FullName (Join-Path $OutDir "ComponentizedAudioSample.inf") -Force
+    $infOut = Join-Path $OutDir "ComponentizedAudioSample.inf"
+    Copy-Item $inf.FullName $infOut -Force
     Write-Host "INF: $($inf.FullName)"
+    # Chuẩn hóa INF: bỏ CatalogFile + file SourceDisks thiếu (DLL keyword chưa build)
+    $infText = Get-Content $infOut -Raw
+    $infText = $infText -replace '(?m)^CatalogFile\s*=\s*.+\r?\n', ''
+    $infText = $infText -replace '(?m)^keywordDetectorContosoAdapter\.dll=222\r?\n', ''
+    $infText = $infText -replace '(?m)^keyworddetectorcontosoadapter\.dll=SignatureAttributes\.PETrust\r?\n', ''
+    $infText = $infText -replace '(?m)^keyworddetectorcontosoadapter\.dll\r?\n', ''
+    $infText = $infText -replace 'CopyFiles=SYSVAD_SA\.CopyList,KEYWORDDETECTORCONTOSOADAPTER\.CopyList', 'CopyFiles=SYSVAD_SA.CopyList'
+    $infText = $infText -replace 'AddReg=SYSVAD_SA\.AddReg,KEYWORDDETECTORCONTOSOADAPTER\.AddReg', 'AddReg=SYSVAD_SA.AddReg'
+    Write-Utf8NoBom -Path $infOut -Value $infText
+    Write-Host "Đã chuẩn hóa INF (bỏ DLL keyword / catalog)."
 }
 
 $ext = Get-ChildItem $Work -Recurse -Filter "ComponentizedAudioSampleExtension.inf" -ErrorAction SilentlyContinue |
