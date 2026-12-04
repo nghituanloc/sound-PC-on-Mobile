@@ -1,0 +1,58 @@
+/*++
+  Sounds Phone virtual audio — shared IOCTL definitions (kernel + user mode)
+  Render (loa) + Capture (mic)
+--*/
+
+#pragma once
+
+#ifdef _KERNEL_MODE
+#include <ntddk.h>
+#else
+#include <windows.h>
+#include <winioctl.h>
+#endif
+
+#define SOUNDS_DEVICE_TYPE 0x8000
+#define SOUNDS_DEVICE_NAME L"\\Device\\SoundsPhone"
+#define SOUNDS_SYMLINK_NAME L"\\DosDevices\\SoundsPhone"
+#define SOUNDS_USER_PATH L"\\\\.\\SoundsPhone"
+
+#define SOUNDS_SAMPLE_RATE 48000
+#define SOUNDS_CHANNELS 2
+#define SOUNDS_MIC_CHANNELS 1
+#define SOUNDS_BITS_PER_SAMPLE 16
+#define SOUNDS_BYTES_PER_SAMPLE (SOUNDS_CHANNELS * (SOUNDS_BITS_PER_SAMPLE / 8))
+#define SOUNDS_MIC_BYTES_PER_SAMPLE (SOUNDS_MIC_CHANNELS * (SOUNDS_BITS_PER_SAMPLE / 8))
+#define SOUNDS_RING_MS 200
+#define SOUNDS_RING_FRAMES ((SOUNDS_SAMPLE_RATE * SOUNDS_RING_MS) / 1000)
+#define SOUNDS_RING_BYTES (SOUNDS_RING_FRAMES * SOUNDS_BYTES_PER_SAMPLE)
+#define SOUNDS_MIC_RING_BYTES (SOUNDS_RING_FRAMES * SOUNDS_MIC_BYTES_PER_SAMPLE)
+
+/* Render (Host đọc PCM từ loa ảo) */
+#define IOCTL_SOUNDS_GET_FORMAT CTL_CODE(SOUNDS_DEVICE_TYPE, 0x800, METHOD_BUFFERED, FILE_READ_ACCESS)
+#define IOCTL_SOUNDS_READ_PCM   CTL_CODE(SOUNDS_DEVICE_TYPE, 0x801, METHOD_OUT_DIRECT, FILE_READ_ACCESS)
+#define IOCTL_SOUNDS_GET_STATS  CTL_CODE(SOUNDS_DEVICE_TYPE, 0x802, METHOD_BUFFERED, FILE_READ_ACCESS)
+
+/* Capture mic (Host ghi PCM vào mic ảo) */
+#define IOCTL_SOUNDS_GET_MIC_FORMAT CTL_CODE(SOUNDS_DEVICE_TYPE, 0x810, METHOD_BUFFERED, FILE_READ_ACCESS)
+#define IOCTL_SOUNDS_WRITE_MIC      CTL_CODE(SOUNDS_DEVICE_TYPE, 0x811, METHOD_IN_DIRECT, FILE_WRITE_ACCESS)
+#define IOCTL_SOUNDS_GET_MIC_STATS  CTL_CODE(SOUNDS_DEVICE_TYPE, 0x812, METHOD_BUFFERED, FILE_READ_ACCESS)
+
+#pragma pack(push, 1)
+typedef struct _SOUNDS_AUDIO_FORMAT {
+    UINT32 SampleRate;
+    UINT16 Channels;
+    UINT16 BitsPerSample;
+    UINT32 BytesPerSecond;
+} SOUNDS_AUDIO_FORMAT;
+
+typedef struct _SOUNDS_STATS {
+    UINT64 BytesWritten;
+    UINT64 BytesRead;
+    UINT32 RingFillBytes;
+    UINT32 RingCapacityBytes;
+    UINT32 Underruns;
+    UINT32 Overruns;
+    UINT32 IsActive;
+} SOUNDS_STATS;
+#pragma pack(pop)

@@ -1,0 +1,30 @@
+# Flutter
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/build/
+mobile/.pub-cache/
+mobile/.pub/
+mobile/ios/
+*.iml
+.idea/
+
+# .NET
+windows_host/bin/
+windows_host/obj/
+*.user
+*.suo
+
+# Driver build
+windows_driver/build/
+**/*.sys
+**/*.cat
+**/*.cer
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.vs/
+*.log

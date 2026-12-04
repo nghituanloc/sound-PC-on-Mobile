@@ -1,0 +1,55 @@
+;
+; SoundsPhoneCam.inf — Virtual webcam "Sounds Phone Cam"
+; Cần build SoundsPhoneCam.sys từ mẫu Frame Server / AvStream (xem README).
+;
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Camera
+ClassGuid   = {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
+Provider    = %ProviderName%
+DriverVer   = 03/04/2026,1.0.0.0
+CatalogFile = SoundsPhoneCam.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+SoundsPhoneCam.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = SoundsCam,NTamd64
+
+[SoundsCam.NTamd64]
+%SoundsCam.DeviceDesc% = SoundsCam_Install, ROOT\SoundsPhoneCam
+
+[SoundsCam_Install]
+CopyFiles = SoundsCam.CopyFiles
+AddReg    = SoundsCam.AddReg
+
+[SoundsCam.CopyFiles]
+SoundsPhoneCam.sys
+
+[SoundsCam.AddReg]
+HKR,,FriendlyName,,%SoundsCam.FriendlyName%
+
+[SoundsCam_Install.Services]
+AddService = SoundsPhoneCam,0x00000002,SoundsCam_Service
+
+[SoundsCam_Service]
+DisplayName    = %SoundsCam.SvcDesc%
+ServiceType    = 1
+StartType      = 2
+ErrorControl   = 1
+ServiceBinary  = %13%\SoundsPhoneCam.sys
+
+[Strings]
+ProviderName          = "Sounds"
+DiskName              = "Sounds Phone Cam"
+SoundsCam.DeviceDesc  = "Sounds Phone Cam Virtual Camera"
+SoundsCam.FriendlyName= "Sounds Phone Cam"
+SoundsCam.SvcDesc     = "Sounds Phone Cam Driver"

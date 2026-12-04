@@ -1,0 +1,72 @@
+;
+; SoundsPhone.inf — Virtual render endpoint "Sounds Phone"
+; Cài bằng: pnputil /add-driver SoundsPhone.inf /install
+; Yêu cầu: driver đã build (SoundsPhone.sys) + test-signing (dev)
+;
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 03/04/2026,1.0.0.0
+CatalogFile = SoundsPhone.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+SoundsPhone.sys = 1,,
+SoundsPhone.ico = 1,,
+
+[Manufacturer]
+%ProviderName% = SoundsDevices,NTamd64
+
+[SoundsDevices.NTamd64]
+%SoundsPhone.DeviceDesc% = SoundsPhone_Install, ROOT\SoundsPhone
+
+[SoundsPhone_Install]
+Include   = ks.inf, wdmaudio.inf
+Needs     = KS.Registration, WDMAUDIO.Registration
+CopyFiles = SoundsPhone.CopyFiles
+AddReg    = SoundsPhone.AddReg
+
+[SoundsPhone.CopyFiles]
+SoundsPhone.sys
+SoundsPhone.ico
+
+[SoundsPhone.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,SoundsPhone.sys
+HKR,,NTMPDriver,,"SoundsPhone.sys"
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%SoundsPhone.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%SoundsPhone.DeviceDesc%
+; Friendly name hiện trong Sound output
+HKR,Settings,FriendlyName,,%SoundsPhone.FriendlyName%
+; Icon gói driver (Device Manager / installer)
+HKR,,Icons,,"%13%\SoundsPhone.ico"
+
+[SoundsPhone_Install.Services]
+AddService = SoundsPhone,0x00000002,SoundsPhone_Service
+
+[SoundsPhone_Service]
+DisplayName    = %SoundsPhone.SvcDesc%
+ServiceType    = 1
+; 2 = SERVICE_AUTO_START — tải cùng Windows
+StartType      = 2
+ErrorControl   = 1
+ServiceBinary  = %13%\SoundsPhone.sys
+
+[Strings]
+ProviderName            = "Sounds"
+DiskName                = "Sounds Phone Driver"
+SoundsPhone.DeviceDesc  = "Sounds Phone Virtual Audio"
+SoundsPhone.FriendlyName= "Sounds Phone"
+SoundsPhone.SvcDesc     = "Sounds Phone Virtual Audio Driver"
