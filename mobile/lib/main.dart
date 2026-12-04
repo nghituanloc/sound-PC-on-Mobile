@@ -59,7 +59,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _status = 'Nhập mã rồi Bắt đầu';
   String _host = '';
   String _pairCode = '';
-  String _audioOutput = 'builtin';
+  List<String> _audioSelected = const ['builtin'];
   List<Map<String, dynamic>> _audioOutputs = const [];
   Timer? _poll;
   final TextEditingController _pairController = TextEditingController();
@@ -103,7 +103,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _camera = s['enableCamera'] as bool? ?? false;
       _cameraFront = s['cameraFront'] as bool? ?? _cameraFront;
       _cameraRotation = s['cameraRotation'] as int? ?? _cameraRotation;
-      _audioOutput = (s['audioOutput'] as String?) ?? 'builtin';
+      _audioSelected = _parseAudioSelected(s['audioOutputs']) ??
+          ((s['audioOutput'] as String?) != null
+              ? [(s['audioOutput'] as String)]
+              : const ['builtin']);
       _audioOutputs = outs;
       _pairCode = code;
       _pairController.text = _pairCode;
@@ -357,17 +360,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  List<String>? _parseAudioSelected(dynamic raw) {
+    if (raw is! List) return null;
+    final list = raw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+    return list.isEmpty ? null : list;
+  }
+
   Future<void> _setAudioOutput(String mode) async {
     try {
-      final saved = await SoundsBridge.setAudioOutput(mode);
+      final selected = await SoundsBridge.setAudioOutput(mode);
       final outs = await SoundsBridge.getAudioOutputs();
       if (!mounted) return;
       setState(() {
-        _audioOutput = saved;
+        _audioSelected = selected.isEmpty ? const ['builtin'] : selected;
         _audioOutputs = outs;
       });
       if (_running && _speaker) {
-        await SoundsBridge.forceSpeaker();
+        unawaited(SoundsBridge.forceSpeaker());
       }
     } catch (e) {
       // ignore: avoid_print
@@ -378,11 +387,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _refreshAudioOutputs() async {
     try {
       final outs = await SoundsBridge.getAudioOutputs();
-      final mode = await SoundsBridge.getAudioOutput();
       if (!mounted) return;
+      final selected = outs
+          .where((o) => o['selected'] == true)
+          .map((o) => (o['id'] as String?) ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
       setState(() {
         _audioOutputs = outs;
-        _audioOutput = mode;
+        if (selected.isNotEmpty) _audioSelected = selected;
       });
     } catch (e) {
       // ignore: avoid_print
@@ -406,7 +419,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _cameraFront = s['cameraFront'] as bool? ?? _cameraFront;
       _cameraRotation = s['cameraRotation'] as int? ?? _cameraRotation;
       _usbTransport = (s['transportMode'] as String?) == 'usb';
-      _audioOutput = (s['audioOutput'] as String?) ?? _audioOutput;
+      final outsSel = _parseAudioSelected(s['audioOutputs']);
+      if (outsSel != null) _audioSelected = outsSel;
       final serviceRunning = s['running'] == true;
       final linked = s['connected'] == true;
       if (serviceRunning != _running) _running = serviceRunning;
@@ -749,32 +763,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         'selected': true,
                                         'available': true,
                                       },
-                                      {
-                                        'id': 'system',
-                                        'label': 'Hệ thống',
-                                        'selected': false,
-                                        'available': true,
-                                      },
                                     ]
                                   : _audioOutputs))
                                 _audioOutChip(
                                   id: (o['id'] as String?) ?? 'builtin',
                                   label: (o['label'] as String?) ?? 'Loa máy',
-                                  selected: ((o['id'] as String?) ?? '') ==
-                                      _audioOutput,
+                                  selected: _audioSelected.contains(
+                                        (o['id'] as String?) ?? '',
+                                      ) ||
+                                      o['selected'] == true,
                                   available: o['available'] != false,
                                 ),
                             ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _audioOutput == 'builtin'
-                                ? 'Luôn loa ngoài điện thoại'
-                                : 'Theo thiết bị đã chọn',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.45),
-                              fontSize: 12,
-                            ),
                           ),
                         ],
                         _switchRow(

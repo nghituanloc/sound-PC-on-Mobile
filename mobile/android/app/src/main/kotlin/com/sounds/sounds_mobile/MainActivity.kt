@@ -139,21 +139,22 @@ class MainActivity : FlutterActivity() {
                             result.success(router.listOutputs())
                         }
                         "getAudioOutput" -> result.success(Prefs.audioOutput(this))
+                        "getAudioOutputsSelected" ->
+                            result.success(Prefs.audioOutputs(this).toList())
                         "setAudioOutput" -> {
+                            // Toggle multiselect: chạm chip bật/tắt thiết bị.
                             val mode = call.argument<String>("mode") ?: Prefs.AUDIO_OUT_BUILTIN
-                            Prefs.setAudioOutput(this, mode)
-                            val saved = Prefs.audioOutput(this)
+                            val selected = Prefs.toggleAudioOutput(this, mode)
                             speakerRouter?.applyRouting(
                                 micActive = Prefs.enableMic(this),
                                 force = true
                             )
                             val intent = Intent(this, AudioStreamService::class.java).apply {
                                 action = AudioStreamService.ACTION_UPDATE_AUDIO_OUT
-                                putExtra(AudioStreamService.EXTRA_AUDIO_OUTPUT, saved)
                             }
                             startService(intent)
-                            Log.i(TAG, "setAudioOutput=$saved")
-                            result.success(saved)
+                            Log.i(TAG, "toggleAudioOutput → $selected")
+                            result.success(selected.toList())
                         }
                         "getStatus" -> {
                             val map = AudioStreamService.statusMap().toMutableMap()
@@ -173,6 +174,7 @@ class MainActivity : FlutterActivity() {
                             map["paired"] = SoundsCrypto.hasKey() || Prefs.pairCode(this).isNotBlank()
                             map["transportMode"] = Prefs.transportMode(this)
                             map["audioOutput"] = Prefs.audioOutput(this)
+                            map["audioOutputs"] = Prefs.audioOutputs(this).toList()
                             result.success(map)
                         }
                         "setTransportMode" -> {

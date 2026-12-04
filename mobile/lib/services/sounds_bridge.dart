@@ -154,12 +154,17 @@ class SoundsBridge {
     }
   }
 
-  static Future<String> setAudioOutput(String mode) async {
+  /// Toggle thiết bị trong tập phát đồng thời. Trả về danh sách id đang chọn.
+  static Future<List<String>> setAudioOutput(String mode) async {
     try {
-      final v = await _channel.invokeMethod<String>('setAudioOutput', {
+      final v = await _channel.invokeMethod('setAudioOutput', {
         'mode': mode,
       });
-      return v ?? mode;
+      if (v is List) {
+        return v.map((e) => e.toString()).toList();
+      }
+      if (v is String) return [v];
+      return [mode];
     } catch (e, st) {
       // ignore: avoid_print
       print('[SoundsBridge] setAudioOutput lỗi: $e\n$st');

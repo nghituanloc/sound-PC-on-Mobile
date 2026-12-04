@@ -45,6 +45,8 @@ class AudioStreamService : Service() {
     private var discoverySocket: DatagramSocket? = null
     private var audioSocket: DatagramSocket? = null
     private var audioTrack: AudioTrack? = null
+    /** Track phụ: phát cùng PCM ra BT/tai nghe khi chọn nhiều thiết bị. */
+    private val mirrorTracks = mutableListOf<AudioTrack>()
     private var speakerRouter: SpeakerRouter? = null
     private var opusDecoder: OpusDecoder? = null
     private var deviceName: String = "Android"
@@ -139,11 +141,21 @@ class AudioStreamService : Service() {
                 Log.i(TAG, "Camera control facing=$facing rot=${cameraSender?.rotationDegrees()}")
             }
             ACTION_UPDATE_AUDIO_OUT -> {
-                val mode = intent.getStringExtra(EXTRA_AUDIO_OUTPUT)
-                    ?: Prefs.audioOutput(this)
-                Prefs.setAudioOutput(this, mode)
-                speakerRouter?.applyRouting(micActive = enableMic, force = true)
-                Log.i(TAG, "Audio output=${Prefs.audioOutput(this)}")
+                // Prefs đã cập nhật từ UI; chỉ rebuild track.
+                ioExecutor.execute {
+                    try {
+                        synchronized(lifecycleLock) {
+                            if (enableSpeaker && running.get()) {
+                                rebuildOutputTracks()
+                            } else {
+                                speakerRouter?.applyRouting(micActive = enableMic, force = true)
+                            }
+                        }
+                        Log.i(TAG, "Audio outputs=${Prefs.audioOutputs(this)}")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "UPDATE_AUDIO_OUT lỗi", e)
+                    }
+                }
             }
             else -> {
                 deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME) ?: deviceName
@@ -277,13 +289,17 @@ class AudioStreamService : Service() {
     }
 
     private fun applyPlaybackVolume() {
-        val track = audioTrack ?: return
-        try {
-            // Hạ nhẹ loa khi vừa mic vừa loa để AEC/duck hiệu quả hơn
-            val vol = if (enableSpeaker && enableMic) 0.82f else 1f
-            track.setVolume(vol)
-        } catch (e: Exception) {
-            Log.e(TAG, "setVolume lỗi", e)
+        val vol = if (enableSpeaker && enableMic) 0.82f else 1f
+        val tracks = buildList {
+            audioTrack?.let { add(it) }
+            addAll(mirrorTracks)
+        }
+        for (track in tracks) {
+            try {
+                track.setVolume(vol)
+            } catch (e: Exception) {
+                Log.e(TAG, "setVolume lỗi", e)
+            }
         }
     }
 
@@ -341,7 +357,16 @@ class AudioStreamService : Service() {
         speakerRouter = SpeakerRouter(this).also { router ->
             router.startWatching()
             router.setOnDevicesChanged {
-                router.applyRouting(micActive = enableMic, force = true)
+                ioExecutor.execute {
+                    try {
+                        synchronized(lifecycleLock) {
+                            if (enableSpeaker && running.get()) rebuildOutputTracks()
+                            else router.applyRouting(micActive = enableMic, force = true)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "onDevicesChanged rebuild lỗi", e)
+                    }
+                }
             }
         }
 
@@ -450,6 +475,7 @@ class AudioStreamService : Service() {
         playThread = null
         try {
             speakerRouter?.attachTrack(null)
+            releaseMirrorTracks()
             audioTrack?.pause()
             audioTrack?.flush()
             audioTrack?.release()
@@ -472,13 +498,62 @@ class AudioStreamService : Service() {
     }
 
     private fun initAudioTrack() {
+        releaseMirrorTracks()
+        try {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.release()
+        } catch (_: Exception) {
+        }
+        audioTrack = null
+
         val minBuf = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        // Buffer vừa phải: mượt hơn LOW_LATENCY, vẫn thấp hơn bản 2s
         val bufferSize = (minBuf * 3).coerceAtLeast(PCM_FRAME_BYTES * 6)
+        val devices = speakerRouter?.resolveDevices() ?: emptyList()
+        val primaryDevice = devices.firstOrNull()?.second
+
+        audioTrack = buildTrack(bufferSize).also { track ->
+            if (primaryDevice != null) {
+                try {
+                    track.setPreferredDevice(primaryDevice)
+                } catch (e: Exception) {
+                    Log.e(TAG, "preferredDevice primary lỗi", e)
+                }
+            }
+            track.play()
+        }
+
+        // Track phụ cho các thiết bị còn lại (phát đồng thời).
+        for (i in 1 until devices.size) {
+            val device = devices[i].second
+            try {
+                val mirror = buildTrack(bufferSize)
+                mirror.setPreferredDevice(device)
+                mirror.play()
+                mirrorTracks += mirror
+                Log.i(TAG, "Mirror track → ${device.productName}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Tạo mirror track lỗi", e)
+            }
+        }
+
+        val all = mutableListOf<AudioTrack>()
+        audioTrack?.let { all += it }
+        all.addAll(mirrorTracks)
+        speakerRouter?.attachTracks(all)
+        speakerRouter?.applyRouting(micActive = enableMic, force = true)
+        applyPlaybackVolume()
+        Log.i(
+            TAG,
+            "AudioTrack buffer=$bufferSize mirrors=${mirrorTracks.size} out=${Prefs.audioOutputs(this)}"
+        )
+    }
+
+    private fun buildTrack(bufferSize: Int): AudioTrack {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -488,19 +563,31 @@ class AudioStreamService : Service() {
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .build()
-
-        audioTrack = AudioTrack.Builder()
+        return AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(format)
             .setBufferSizeInBytes(bufferSize)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+    }
 
-        audioTrack?.play()
-        speakerRouter?.attachTrack(audioTrack)
-        speakerRouter?.applyRouting(micActive = enableMic, force = true)
-        applyPlaybackVolume()
-        Log.i(TAG, "AudioTrack buffer=$bufferSize min=$minBuf out=${Prefs.audioOutput(this)}")
+    private fun releaseMirrorTracks() {
+        for (t in mirrorTracks) {
+            try {
+                t.pause()
+                t.flush()
+                t.release()
+            } catch (e: Exception) {
+                Log.e(TAG, "Release mirror lỗi", e)
+            }
+        }
+        mirrorTracks.clear()
+    }
+
+    private fun rebuildOutputTracks() {
+        if (!enableSpeaker || !running.get()) return
+        Log.i(TAG, "Rebuild output tracks ${Prefs.audioOutputs(this)}")
+        initAudioTrack()
     }
 
     private fun discoveryLoop() {
@@ -819,6 +906,14 @@ class AudioStreamService : Service() {
                 Log.w(TAG, "AudioTrack state=${track.playState}, play() lại")
                 track.play()
             }
+            for (m in mirrorTracks) {
+                if (m.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    try {
+                        m.play()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "ensureAudioTrackPlaying lỗi", e)
             try {
@@ -849,6 +944,18 @@ class AudioStreamService : Service() {
             }
             if (written == 0) break
             offset += written
+        }
+        // Mirror: non-blocking để BT chậm không kẹt loa máy.
+        for (m in mirrorTracks) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    m.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                } else {
+                    m.write(pcm, 0, pcm.size)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Mirror write lỗi", e)
+            }
         }
     }
 
@@ -989,7 +1096,9 @@ class AudioStreamService : Service() {
                 "paired" to SoundsCrypto.hasKey(),
                 "decryptFails" to (svc?.decryptFails?.get() ?: 0L),
                 "transportMode" to (svc?.let { Prefs.transportMode(it) } ?: Prefs.TRANSPORT_WIFI),
-                "audioOutput" to (svc?.let { Prefs.audioOutput(it) } ?: Prefs.AUDIO_OUT_BUILTIN)
+                "audioOutput" to (svc?.let { Prefs.audioOutput(it) } ?: Prefs.AUDIO_OUT_BUILTIN),
+                "audioOutputs" to (svc?.let { Prefs.audioOutputs(it).toList() }
+                    ?: listOf(Prefs.AUDIO_OUT_BUILTIN))
             )
         }
 

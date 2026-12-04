@@ -15,5 +15,3 @@ Cài APK trên điện thoại (cho phép nguồn không xác định nếu cầ
 2. Build `SoundsPhone.sys` theo `cai-dat-driver.md` (cần WDK)
 3. Copy `SoundsPhone.sys` cạnh `SoundsPhone.inf` và `SoundsPhone.ico`
 4. Admin: `pnputil /add-driver SoundsPhone.inf /install`
-
-Gói zip chưa chứa file `.sys` (cần máy có WDK để biên dịch kernel).

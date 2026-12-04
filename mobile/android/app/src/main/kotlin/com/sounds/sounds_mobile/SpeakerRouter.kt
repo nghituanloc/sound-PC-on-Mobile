@@ -10,8 +10,8 @@ import android.os.SystemClock
 import android.util.Log
 
 /**
- * Định tuyến phát PC → thiết bị ra trên điện thoại.
- * Mặc định luôn loa ngoài tích hợp dù có tai nghe / Bluetooth.
+ * Định tuyến phát PC → một hoặc nhiều thiết bị ra trên điện thoại.
+ * Không còn chế độ "Hệ thống"; chọn Loa máy / BT / tai nghe / USB (multiselect).
  */
 class SpeakerRouter(private val context: Context) {
     private val audioManager =
@@ -24,7 +24,7 @@ class SpeakerRouter(private val context: Context) {
     private var lastForceAt = 0L
 
     @Volatile
-    private var trackedTrack: AudioTrack? = null
+    private var trackedTracks: List<AudioTrack> = emptyList()
 
     @Volatile
     private var onDevicesChanged: (() -> Unit)? = null
@@ -46,7 +46,12 @@ class SpeakerRouter(private val context: Context) {
     }
 
     fun attachTrack(track: AudioTrack?) {
-        trackedTrack = track
+        trackedTracks = if (track == null) emptyList() else listOf(track)
+        applyRouting(micActive = micActive, force = true)
+    }
+
+    fun attachTracks(tracks: List<AudioTrack>) {
+        trackedTracks = tracks.toList()
         applyRouting(micActive = micActive, force = true)
     }
 
@@ -60,7 +65,7 @@ class SpeakerRouter(private val context: Context) {
     }
 
     fun stopWatching() {
-        trackedTrack = null
+        trackedTracks = emptyList()
         onDevicesChanged = null
         try {
             audioManager.unregisterAudioDeviceCallback(deviceCallback)
@@ -79,7 +84,6 @@ class SpeakerRouter(private val context: Context) {
         }
     }
 
-    /** Tương thích API cũ. */
     fun forceSpeaker(micActive: Boolean = this.micActive, force: Boolean = false) {
         applyRouting(micActive = micActive, force = force)
     }
@@ -93,102 +97,87 @@ class SpeakerRouter(private val context: Context) {
         }
         lastForceAt = now
 
-        val mode = Prefs.audioOutput(context)
+        val selected = Prefs.audioOutputs(context)
         try {
-            val target = resolveDevice(mode)
-            val track = trackedTrack
-            if (track != null) {
-                try {
-                    val ok = track.setPreferredDevice(target)
-                    Log.i(
-                        TAG,
-                        "AudioTrack preferredDevice mode=$mode target=${describe(target)} ok=$ok"
-                    )
-                } catch (e: Exception) {
-                    Log.e(TAG, "setPreferredDevice lỗi", e)
+            val resolved = resolveDevices(selected)
+            val tracks = trackedTracks
+            if (tracks.isNotEmpty() && resolved.isNotEmpty()) {
+                val n = minOf(tracks.size, resolved.size)
+                for (i in 0 until n) {
+                    val track = tracks[i]
+                    val device = resolved[i].second
+                    try {
+                        val ok = track.setPreferredDevice(device)
+                        Log.i(TAG, "Track[$i] → ${describe(device)} ok=$ok")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "setPreferredDevice[$i] lỗi", e)
+                    }
                 }
             }
 
-            when (mode) {
-                Prefs.AUDIO_OUT_BUILTIN -> {
-                    @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn = true
-                    if (micActive) {
-                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && target != null) {
-                            audioManager.setCommunicationDevice(target)
-                        }
-                    } else {
-                        audioManager.mode = AudioManager.MODE_NORMAL
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            try {
-                                audioManager.clearCommunicationDevice()
-                            } catch (_: Exception) {
-                            }
-                        }
+            val wantBuiltin = Prefs.AUDIO_OUT_BUILTIN in selected
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = wantBuiltin
+
+            if (micActive) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val comm = resolved.firstOrNull { it.first == Prefs.AUDIO_OUT_BUILTIN }?.second
+                        ?: resolved.firstOrNull()?.second
+                    try {
+                        if (comm != null) audioManager.setCommunicationDevice(comm)
+                        else audioManager.clearCommunicationDevice()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "communicationDevice lỗi", e)
                     }
                 }
-                else -> {
-                    @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn = false
-                    audioManager.mode =
-                        if (micActive) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        try {
-                            if (micActive && target != null) {
-                                audioManager.setCommunicationDevice(target)
-                            } else {
-                                audioManager.clearCommunicationDevice()
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "communicationDevice lỗi", e)
-                        }
+            } else {
+                audioManager.mode = AudioManager.MODE_NORMAL
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        audioManager.clearCommunicationDevice()
+                    } catch (_: Exception) {
                     }
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "applyRouting lỗi mode=$mode", e)
+            Log.e(TAG, "applyRouting lỗi selected=$selected", e)
         }
     }
 
     fun preferredSpeakerDevice(): AudioDeviceInfo? =
-        resolveDevice(Prefs.audioOutput(context))
+        resolveDevices(Prefs.audioOutputs(context)).firstOrNull()?.second
 
+    /** Danh sách chip: Loa máy + thiết bị đang kết nối (không có Hệ thống). */
     fun listOutputs(): List<Map<String, Any?>> {
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val selected = Prefs.audioOutput(context)
+        val selected = Prefs.audioOutputs(context)
         val out = mutableListOf<Map<String, Any?>>()
 
         out += mapOf(
             "id" to Prefs.AUDIO_OUT_BUILTIN,
             "label" to "Loa máy",
-            "selected" to (selected == Prefs.AUDIO_OUT_BUILTIN),
+            "selected" to (Prefs.AUDIO_OUT_BUILTIN in selected),
             "available" to devices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
         )
-        out += mapOf(
-            "id" to Prefs.AUDIO_OUT_SYSTEM,
-            "label" to "Hệ thống",
-            "selected" to (selected == Prefs.AUDIO_OUT_SYSTEM),
-            "available" to true
-        )
 
-        val seen = mutableSetOf(Prefs.AUDIO_OUT_BUILTIN, Prefs.AUDIO_OUT_SYSTEM)
+        val seen = mutableSetOf(Prefs.AUDIO_OUT_BUILTIN)
         for (d in devices) {
             val id = categoryOf(d) ?: continue
             if (!seen.add(id)) continue
             out += mapOf(
                 "id" to id,
                 "label" to labelOf(d, id),
-                "selected" to (selected == id),
+                "selected" to (id in selected),
                 "available" to true
             )
         }
 
-        // Nếu đã chọn loại đang mất kết nối, vẫn hiện để người dùng biết.
-        if (selected !in seen && selected != Prefs.AUDIO_OUT_BUILTIN && selected != Prefs.AUDIO_OUT_SYSTEM) {
+        for (id in selected) {
+            if (id in seen) continue
             out += mapOf(
-                "id" to selected,
-                "label" to fallbackLabel(selected),
+                "id" to id,
+                "label" to fallbackLabel(id),
                 "selected" to true,
                 "available" to false
             )
@@ -196,10 +185,28 @@ class SpeakerRouter(private val context: Context) {
         return out
     }
 
-    private fun resolveDevice(mode: String): AudioDeviceInfo? {
+    /** Thiết bị theo thứ tự: loa máy trước, rồi các loại khác đã chọn còn cắm. */
+    fun resolveDevices(ids: Set<String> = Prefs.audioOutputs(context)): List<Pair<String, AudioDeviceInfo>> {
+        val ordered = LinkedHashSet<String>()
+        if (Prefs.AUDIO_OUT_BUILTIN in ids) ordered.add(Prefs.AUDIO_OUT_BUILTIN)
+        ids.filterTo(ordered) { it != Prefs.AUDIO_OUT_BUILTIN }
+
+        val result = mutableListOf<Pair<String, AudioDeviceInfo>>()
+        for (id in ordered) {
+            val device = resolveOne(id) ?: continue
+            result += id to device
+        }
+        if (result.isEmpty()) {
+            resolveOne(Prefs.AUDIO_OUT_BUILTIN)?.let {
+                result += Prefs.AUDIO_OUT_BUILTIN to it
+            }
+        }
+        return result
+    }
+
+    private fun resolveOne(mode: String): AudioDeviceInfo? {
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         return when (mode) {
-            Prefs.AUDIO_OUT_SYSTEM -> null
             Prefs.AUDIO_OUT_BUILTIN ->
                 devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             Prefs.AUDIO_OUT_WIRED ->
@@ -207,18 +214,18 @@ class SpeakerRouter(private val context: Context) {
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                         it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
             Prefs.AUDIO_OUT_BLUETOOTH ->
                 devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
             Prefs.AUDIO_OUT_USB ->
                 devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
                         it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
-                } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                }
             else ->
                 devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
         }
@@ -249,7 +256,6 @@ class SpeakerRouter(private val context: Context) {
         Prefs.AUDIO_OUT_WIRED -> "Tai nghe dây"
         Prefs.AUDIO_OUT_BLUETOOTH -> "Bluetooth"
         Prefs.AUDIO_OUT_USB -> "USB audio"
-        Prefs.AUDIO_OUT_SYSTEM -> "Hệ thống"
         else -> "Loa máy"
     }
 

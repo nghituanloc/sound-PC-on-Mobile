@@ -20,10 +20,8 @@ object Prefs {
     const val TRANSPORT_WIFI = "wifi"
     const val TRANSPORT_USB = "usb"
 
-    /** Luôn phát loa ngoài điện thoại (mặc định). */
+    /** Loa ngoài điện thoại (luôn có trong danh sách chọn). */
     const val AUDIO_OUT_BUILTIN = "builtin"
-    /** Để Android tự chọn (BT / tai nghe nếu có). */
-    const val AUDIO_OUT_SYSTEM = "system"
     const val AUDIO_OUT_WIRED = "wired"
     const val AUDIO_OUT_BLUETOOTH = "bluetooth"
     const val AUDIO_OUT_USB = "usb"
@@ -115,17 +113,54 @@ object Prefs {
     fun isUsbTransport(context: Context): Boolean =
         transportMode(context) == TRANSPORT_USB
 
-    fun audioOutput(context: Context): String {
-        val v = sp(context).getString(KEY_AUDIO_OUT, AUDIO_OUT_BUILTIN) ?: AUDIO_OUT_BUILTIN
-        return normalizeAudioOutput(v)
+    /** Một id (tương thích cũ) — phần tử đầu của tập đã chọn. */
+    fun audioOutput(context: Context): String =
+        audioOutputs(context).firstOrNull() ?: AUDIO_OUT_BUILTIN
+
+    /** Tập thiết bị phát đồng thời (CSV trong prefs). */
+    fun audioOutputs(context: Context): Set<String> {
+        val raw = sp(context).getString(KEY_AUDIO_OUT, AUDIO_OUT_BUILTIN) ?: AUDIO_OUT_BUILTIN
+        val parsed = raw.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { normalizeAudioOutput(it) }
+            .filter { it != "system" }
+            .toMutableSet()
+        if (parsed.isEmpty()) parsed.add(AUDIO_OUT_BUILTIN)
+        return parsed
+    }
+
+    fun setAudioOutputs(context: Context, values: Collection<String>) {
+        val set = values.map { normalizeAudioOutput(it) }
+            .filter { it != "system" }
+            .toMutableSet()
+        if (set.isEmpty()) set.add(AUDIO_OUT_BUILTIN)
+        // builtin trước cho dễ đọc
+        val ordered = LinkedHashSet<String>()
+        if (AUDIO_OUT_BUILTIN in set) ordered.add(AUDIO_OUT_BUILTIN)
+        set.filterTo(ordered) { it != AUDIO_OUT_BUILTIN }
+        sp(context).edit().putString(KEY_AUDIO_OUT, ordered.joinToString(",")).apply()
+    }
+
+    /** Bật/tắt một thiết bị trong tập chọn (không cho bỏ hết). */
+    fun toggleAudioOutput(context: Context, id: String): Set<String> {
+        val set = audioOutputs(context).toMutableSet()
+        val key = normalizeAudioOutput(id)
+        if (key in set) {
+            if (set.size > 1) set.remove(key)
+        } else {
+            set.add(key)
+        }
+        setAudioOutputs(context, set)
+        return audioOutputs(context)
     }
 
     fun setAudioOutput(context: Context, value: String) {
-        sp(context).edit().putString(KEY_AUDIO_OUT, normalizeAudioOutput(value)).apply()
+        // API cũ: chọn một thiết bị duy nhất
+        setAudioOutputs(context, listOf(normalizeAudioOutput(value)))
     }
 
     fun normalizeAudioOutput(value: String): String = when (value) {
-        AUDIO_OUT_SYSTEM,
         AUDIO_OUT_WIRED,
         AUDIO_OUT_BLUETOOTH,
         AUDIO_OUT_USB -> value
