@@ -16,36 +16,56 @@ jobs:
     runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
 
-      - name: Ensure WDK VS integration
+      - name: Install WDK VS integration
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
+          Write-Host "=== Kits ==="
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }
+
           $vsix = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Vsix\VS2022" -Recurse -Filter "WDK.vsix" -ErrorAction SilentlyContinue |
             Select-Object -First 1
           if ($vsix) {
-            Write-Host "Found $($vsix.FullName)"
-            $installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\resources\app\ServiceHub\Services\Microsoft.VisualStudio.Setup.Service\VSIXInstaller.exe"
-            if (-not (Test-Path $installer)) {
-              $installer = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\VSIXInstaller.exe"
-            }
-            if (Test-Path $installer) {
-              & $installer /quiet /admin $vsix.FullName
-              Write-Host "VSIXInstaller exit: $LASTEXITCODE"
+            Write-Host "WDK.vsix: $($vsix.FullName)"
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\resources\app\ServiceHub\Services\Microsoft.VisualStudio.Setup.Service\VSIXInstaller.exe",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\VSIXInstaller.exe",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\VSI\Installer\VSIXInstaller.exe"
+            )
+            $installer = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($installer) {
+              Write-Host "VSIXInstaller: $installer"
+              $p = Start-Process -FilePath $installer -ArgumentList @("/quiet", "/admin", $vsix.FullName) -Wait -PassThru
+              Write-Host "VSIXInstaller exit: $($p.ExitCode)"
+            } else {
+              Write-Host "WARNING: VSIXInstaller.exe not found"
             }
           } else {
-            Write-Host "WDK.vsix not found —Rely on preinstalled toolset"
+            Write-Host "WDK.vsix not found — dùng toolset có sẵn nếu có"
           }
-          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10" -ErrorAction SilentlyContinue | Select-Object Name
-          $toolset = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Microsoft\VC\v*\Platforms\x64\PlatformToolsets\WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue
-          if ($toolset) {
-            Write-Host "Toolset OK: $($toolset.FullName)"
+
+          # ImageHelpers (GitHub hosted) nếu có
+          $helper = Get-Module -ListAvailable ImageHelpers -ErrorAction SilentlyContinue
+          if ($helper -and $vsix) {
+            Import-Module ImageHelpers -Force -ErrorAction SilentlyContinue
+            if (Get-Command Install-VsixExtension -ErrorAction SilentlyContinue) {
+              Install-VsixExtension -FilePath $vsix.FullName -Name "WDK.vsix" -VSversion "2022" -InstallOnly
+              Write-Host "Install-VsixExtension done"
+            }
+          }
+
+          $toolsets = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Microsoft\VC\v*\Platforms\x64\PlatformToolsets\WindowsKernelModeDriver*" -ErrorAction SilentlyContinue
+          if ($toolsets) {
+            $toolsets | ForEach-Object { Write-Host "Toolset: $($_.FullName)" }
           } else {
-            Write-Host "WARNING: WindowsKernelModeDriver10.0 toolset not listed"
+            Write-Host "WARNING: WindowsKernelModeDriver toolset chưa thấy sau khi cài VSIX"
           }
 
       - name: Build driver package
@@ -53,7 +73,18 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Set-Location "$env:GITHUB_WORKSPACE\windows_driver\scripts"
-          powershell -ExecutionPolicy Bypass -File .\ci-build.ps1
+          & .\ci-build.ps1
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundsPhone-build-log
+          path: |
+            windows_driver/build/**/*.log
+            windows_driver/build/msbuild*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

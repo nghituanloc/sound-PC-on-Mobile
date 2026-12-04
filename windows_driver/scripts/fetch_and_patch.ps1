@@ -6,6 +6,8 @@
   Cần Git. Build bằng ci-build.ps1 hoặc VS 2022 + WDK.
 #>
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "_utf8.ps1")
+
 $DriverRoot = Split-Path $PSScriptRoot -Parent
 $Work = Join-Path $DriverRoot "build\sysvad"
 $Overlay = Join-Path $DriverRoot "sysvad_overlay"
@@ -49,12 +51,12 @@ Copy-Item -Recurse (Join-Path $SamplesRepo "audio\sysvad") $Work
 Copy-Item (Join-Path $DriverRoot "include\sounds_ioctl.h") (Join-Path $Work "sounds_ioctl.h") -Force
 $ringH = Get-Content (Join-Path $DriverRoot "src\ringbuffer.h") -Raw
 $ringH = $ringH -replace '#include\s+"\.\./include/sounds_ioctl\.h"', '#include "sounds_ioctl.h"'
-Set-Content -Path (Join-Path $Work "ringbuffer.h") -Value $ringH -Encoding UTF8
+Write-Utf8NoBom -Path (Join-Path $Work "ringbuffer.h") -Value $ringH
 Copy-Item (Join-Path $DriverRoot "src\ringbuffer.c") (Join-Path $Work "ringbuffer.c") -Force
 
 $hookH = Get-Content (Join-Path $Overlay "SoundsSaveHook.h") -Raw
 $hookH = $hookH -replace '(?s)#if defined\(SOUNDS_FLAT_INCLUDES\).*?#endif', "#include `"sounds_ioctl.h`"`r`n#include `"ringbuffer.h`""
-Set-Content -Path (Join-Path $Work "SoundsSaveHook.h") -Value $hookH -Encoding UTF8
+Write-Utf8NoBom -Path (Join-Path $Work "SoundsSaveHook.h") -Value $hookH
 Copy-Item (Join-Path $Overlay "SoundsSaveHook.cpp") (Join-Path $Work "SoundsSaveHook.cpp") -Force
 
 # --- Patch TabletAudioSample.vcxproj: thêm source + TargetName SoundsPhone ---
@@ -68,7 +70,7 @@ $vcxContent = $vcxContent -replace '<TargetName>TabletAudioSample</TargetName>',
 # Thêm SOUNDS_FLAT_INCLUDES + include parent
 $vcxContent = $vcxContent -replace '(<PreprocessorDefinitions>%\(PreprocessorDefinitions\);_USE_WAVERT_)',
     '<PreprocessorDefinitions>%(PreprocessorDefinitions);SOUNDS_FLAT_INCLUDES;_USE_WAVERT_'
-Set-Content -Path $Vcx -Value $vcxContent -Encoding UTF8
+Write-Utf8NoBom -Path $Vcx -Value $vcxContent
 Write-Host "Đã cập nhật TabletAudioSample.vcxproj"
 
 # --- Patch adapter.cpp: DriverEntry + DriverUnload ---
@@ -122,7 +124,7 @@ $adapterContent = Insert-AfterFirstMatch `
 "@ `
     -AlreadyMarker "SoundsHookDeleteControl"
 
-Set-Content -Path $Adapter -Value $adapterContent -Encoding UTF8
+Write-Utf8NoBom -Path $Adapter -Value $adapterContent
 Write-Host "Đã gắn DriverEntry/Unload hook"
 
 # --- Patch minwavertstream.cpp: render + mic ---
@@ -148,7 +150,7 @@ if ($streamContent -notmatch "SoundsHookOnMicRead") {
         '(m_ToneGenerator\.GenerateSine\(m_pDmaBuffer\s*\+\s*bufferOffset,\s*runWrite\);)', `
         "SoundsHookOnMicRead(m_pDmaBuffer + bufferOffset, runWrite);"
 }
-Set-Content -Path $Stream -Value $streamContent -Encoding UTF8
+Write-Utf8NoBom -Path $Stream -Value $streamContent
 Write-Host "Đã gắn ReadBytes/WriteBytes hook"
 
 # EndpointsCommon đã có AdditionalIncludeDirectories=.. ; chỉ thêm macro flat
@@ -158,7 +160,7 @@ if ($ecContent -notmatch "SOUNDS_FLAT_INCLUDES") {
     $ecContent = $ecContent -replace `
         '(<PreprocessorDefinitions>)%\(PreprocessorDefinitions\);', `
         '$1%(PreprocessorDefinitions);SOUNDS_FLAT_INCLUDES;'
-    Set-Content -Path $EcVcx -Value $ecContent -Encoding UTF8
+    Write-Utf8NoBom -Path $EcVcx -Value $ecContent
     Write-Host "Đã thêm SOUNDS_FLAT_INCLUDES vào EndpointsCommon.vcxproj"
 }
 
@@ -183,7 +185,7 @@ Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
         -replace 'Root\\sysvad_ComponentizedAudioSample', 'ROOT\SoundsPhone' `
         -replace 'Root\\Sysvad_ComponentizedAudioSample', 'ROOT\SoundsPhone'
     if ($inf2 -ne $inf) {
-        Set-Content $_.FullName $inf2 -Encoding UTF8
+        Write-Utf8NoBom -Path $_.FullName -Value $inf2
         Write-Host "Đã brand $($_.Name)"
     }
 }
