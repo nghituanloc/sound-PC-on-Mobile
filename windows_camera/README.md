@@ -7,24 +7,16 @@ Virtual webcam hiện trong Windows Camera / Zoom / Teams với tên **Sounds Ph
 1. **Sounds Host** nhận JPEG từ điện thoại → decode → ghi NV12/JPEG vào shared memory `Local\SoundsPhoneCamFrames`.
 2. **Driver / Frame Server source** đọc shared memory (hoặc IOCTL) và expose endpoint camera.
 
-## Build (WDK)
-
-1. Bật test-signing (giống audio driver).
-2. Clone mẫu Microsoft Virtual Camera / Frame Server:
+## Build / CI
 
 ```powershell
 cd scripts
-powershell -ExecutionPolicy Bypass -File .\fetch_vcam_sample.ps1
+powershell -ExecutionPolicy Bypass -File .\ci-build.ps1
 ```
 
-3. Overlay: đọc `SoundsPhoneCamShared.h`, đổi friendly name thành **Sounds Phone Cam**, poll shared memory mỗi frame.
-4. Build `SoundsPhoneCam.sys`, cài:
+GitHub Actions: `.github/workflows/build-camera.yml` → artifact `SoundsPhoneCam-driver`.
 
-```bat
-pnputil /add-driver SoundsPhoneCam.inf /install
-```
-
-5. Kiểm tra: Settings → Bluetooth & devices → Cameras, hoặc Zoom → Camera.
+Cài: `install-local.ps1` (test-signing + ký cat). Chi tiết: [../docs/cai-dat-camera.md](../docs/cai-dat-camera.md)
 
 ## Shared memory (Host luôn ghi)
 

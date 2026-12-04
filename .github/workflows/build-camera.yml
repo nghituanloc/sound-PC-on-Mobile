@@ -1,0 +1,59 @@
+name: Build Sounds Phone Cam
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "windows_camera/**"
+      - ".github/workflows/build-camera.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+
+      - name: Install WDK VS integration
+        shell: pwsh
+        run: |
+          $vsix = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Vsix\VS2022" -Recurse -Filter "WDK.vsix" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($vsix) {
+            $installer = @(
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\resources\app\ServiceHub\Services\Microsoft.VisualStudio.Setup.Service\VSIXInstaller.exe",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\VSIXInstaller.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($installer) {
+              $p = Start-Process -FilePath $installer -ArgumentList @("/quiet","/admin",$vsix.FullName) -Wait -PassThru
+              Write-Host "VSIXInstaller exit $($p.ExitCode)"
+            }
+          }
+
+      - name: Build camera package
+        shell: pwsh
+        run: |
+          Set-Location "$env:GITHUB_WORKSPACE\windows_camera\scripts"
+          & .\ci-build.ps1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundsPhoneCam-driver
+          path: windows_camera/build/package/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundsPhoneCam-driver-bin-zip
+          path: dist/SoundsPhoneCam-driver-bin.zip
+          if-no-files-found: error
+          retention-days: 30
