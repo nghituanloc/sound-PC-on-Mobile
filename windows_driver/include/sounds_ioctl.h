@@ -44,7 +44,7 @@ typedef struct _SOUNDS_AUDIO_FORMAT {
     UINT16 Channels;
     UINT16 BitsPerSample;
     UINT32 BytesPerSecond;
-} SOUNDS_AUDIO_FORMAT;
+} SOUNDS_AUDIO_FORMAT, *PSOUNDS_AUDIO_FORMAT;
 
 typedef struct _SOUNDS_STATS {
     UINT64 BytesWritten;
@@ -54,5 +54,5 @@ typedef struct _SOUNDS_STATS {
     UINT32 Underruns;
     UINT32 Overruns;
     UINT32 IsActive;
-} SOUNDS_STATS;
+} SOUNDS_STATS, *PSOUNDS_STATS;
 #pragma pack(pop)
