@@ -227,7 +227,51 @@ if ($ecContent -notmatch "SOUNDS_FLAT_INCLUDES") {
     Write-Host "Đã thêm SOUNDS_FLAT_INCLUDES vào EndpointsCommon.vcxproj"
 }
 
-# --- Branding INF/INX ---
+# --- Chỉ Speakers + MicIn (bỏ Headphones/HDMI/SPDIF/MicArray/BTH/USB) ---
+$MiniPairs = Join-Path $Work "TabletAudioSample\minipairs.h"
+if (Test-Path $MiniPairs) {
+    $mp = Get-Content $MiniPairs -Raw
+    if ($mp -notmatch "Sounds Phone: chi Speakers") {
+        $mp = [regex]::Replace($mp,
+            '(?s)PENDPOINT_MINIPAIR\s+g_RenderEndpoints\[\]\s*=\s*\{.*?\};',
+            @"
+PENDPOINT_MINIPAIR  g_RenderEndpoints[] =
+{
+    // Sounds Phone: chi Speakers
+    &SpeakerMiniports,
+};
+"@)
+        $mp = [regex]::Replace($mp,
+            '(?s)PENDPOINT_MINIPAIR\s+g_CaptureEndpoints\[\]\s*=\s*\{.*?\};',
+            @"
+PENDPOINT_MINIPAIR  g_CaptureEndpoints[] =
+{
+    // Sounds Phone: chi 1 mic
+    &MicInMiniports,
+};
+"@)
+        Write-Utf8NoBom -Path $MiniPairs -Value $mp
+        Write-Host "Đã thu gọn minipairs.h (Speakers + MicIn)"
+    }
+}
+
+# Tắt endpoint động Bluetooth / USB headset
+$Vcx = Join-Path $Work "TabletAudioSample\TabletAudioSample.vcxproj"
+$vcxAgain = Get-Content $Vcx -Raw
+if ($vcxAgain -match 'SYSVAD_BTH_BYPASS') {
+    $vcxAgain = $vcxAgain -replace 'SYSVAD_BTH_BYPASS;', '' -replace 'SYSVAD_USB_SIDEBAND;', ''
+    Write-Utf8NoBom -Path $Vcx -Value $vcxAgain
+    Write-Host "Đã tắt SYSVAD_BTH_BYPASS / SYSVAD_USB_SIDEBAND"
+}
+$EcVcx2 = Join-Path $Work "EndpointsCommon\EndpointsCommon.vcxproj"
+$ec2 = Get-Content $EcVcx2 -Raw
+if ($ec2 -match 'SYSVAD_BTH_BYPASS') {
+    $ec2 = $ec2 -replace 'SYSVAD_BTH_BYPASS;', '' -replace 'SYSVAD_USB_SIDEBAND;', ''
+    Write-Utf8NoBom -Path $EcVcx2 -Value $ec2
+    Write-Host "Đã tắt BTH/USB macros trong EndpointsCommon"
+}
+
+# --- Branding INF/INX + chỉ Speakers/MicIn interfaces ---
 Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
     $inf = Get-Content $_.FullName -Raw
     $inf2 = $inf `
@@ -239,17 +283,39 @@ Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
         -replace 'Virtual Audio Device \(WDM\) - Tablet Sample', 'Sounds Phone' `
         -replace 'SYSVAD Wave Speaker', 'Sounds Phone' `
         -replace 'SYSVAD Topology Speaker', 'Sounds Phone Topology' `
-        -replace 'SYSVAD Wave Speaker Headphone', 'Sounds Phone Headphone' `
-        -replace 'SYSVAD Topology Speaker Headphone', 'Sounds Phone Headphone Topology' `
         -replace 'SYSVAD Wave Microphone Headphone', 'Sounds Phone Mic' `
         -replace 'SYSVAD Topology Microphone Headphone', 'Sounds Phone Mic Topology' `
-        -replace 'SYSVAD Wave Microphone Array - Front', 'Sounds Phone Mic Array' `
-        -replace 'SYSVAD Topology Microphone Array - Front', 'Sounds Phone Mic Array Topology' `
         -replace 'Root\\sysvad_ComponentizedAudioSample', 'ROOT\SoundsPhone' `
         -replace 'Root\\Sysvad_ComponentizedAudioSample', 'ROOT\SoundsPhone'
+
+    # Cắt [SYSVAD_SA.NT.Interfaces] còn Speakers + MicIn
+    if ($inf2 -match '\[SYSVAD_SA\.NT\.Interfaces\]') {
+        $slimInterfaces = @'
+[SYSVAD_SA.NT.Interfaces]
+;
+; Sounds Phone: chi Speakers (render) + MicIn (capture)
+;
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker%, SYSVAD.I.TopologySpeaker
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker%, SYSVAD.I.TopologySpeaker
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
+
+'@
+        $inf2 = [regex]::Replace($inf2,
+            '(?s)\[SYSVAD_SA\.NT\.Interfaces\].*?(?=\[SYSVAD_SA\.NT\.Services\])',
+            $slimInterfaces)
+    }
+
     if ($inf2 -ne $inf) {
         Write-Utf8NoBom -Path $_.FullName -Value $inf2
-        Write-Host "Đã brand $($_.Name)"
+        Write-Host "Đã brand/thu gọn $($_.Name)"
     }
 }
 

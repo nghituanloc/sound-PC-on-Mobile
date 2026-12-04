@@ -63,11 +63,12 @@ Hardware ID: `ROOT\SoundsPhone`
 
 ## Kiểm tra
 
-1. Output: **Win + Ctrl + V** → **Sounds Phone**
+1. Output: **Speakers (Sounds Phone)** — bản mới chỉ còn 1 loa + 1 mic (không còn Headphones/SPDIF/…)
 2. Input: Settings → Sound → Input → **Sounds Phone Mic**
 3. Host: `\\.\SoundsPhone` (`IOCTL_SOUNDS_READ_PCM` / `IOCTL_SOUNDS_WRITE_MIC`)
-4. Host cũng có thể loopback WASAPI trên thiết bị tên chứa "Sounds Phone"
-5. Zoom/Teams chọn Sounds Phone Mic làm microphone
+4. Zoom/Teams chọn Sounds Phone Mic làm microphone
+
+Nếu vẫn thấy nhiều endpoint cũ: gỡ driver cũ (`pnputil /enum-drivers` rồi `/delete-driver … /uninstall /force`) rồi cài lại artifact mới.
 
 ## Gỡ cài
 
