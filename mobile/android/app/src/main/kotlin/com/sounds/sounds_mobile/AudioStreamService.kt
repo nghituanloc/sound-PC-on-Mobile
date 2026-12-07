@@ -909,7 +909,8 @@ class AudioStreamService : Service() {
                 val pcm = pcmQueue.poll(15, TimeUnit.MILLISECONDS)
                 if (pcm == null) {
                     idlePolls++
-                    // Không tắt play hẳn; chỉ chờ lại prebuffer sau ~1.5s im
+                    // Ghi silence để AudioTrack không underrun (tránh tiếng rè/pop)
+                    writePcm(ByteArray(PCM_FRAME_BYTES))
                     if (idlePolls > 100) {
                         started = false
                         idlePolls = 0
@@ -918,7 +919,14 @@ class AudioStreamService : Service() {
                     continue
                 }
                 idlePolls = 0
-                writePcm(pcm)
+                if (pcm.size != PCM_FRAME_BYTES) {
+                    Log.w(TAG, "Frame lệch ${pcm.size} (expect $PCM_FRAME_BYTES), pad/cắt")
+                    val fixed = ByteArray(PCM_FRAME_BYTES)
+                    System.arraycopy(pcm, 0, fixed, 0, minOf(pcm.size, PCM_FRAME_BYTES))
+                    writePcm(fixed)
+                } else {
+                    writePcm(pcm)
+                }
             } catch (e: Exception) {
                 if (running.get()) {
                     Log.e(TAG, "playLoop lỗi", e)
@@ -1098,10 +1106,10 @@ class AudioStreamService : Service() {
         const val FRAME_MS = 10
         const val PCM_FRAME_BYTES = SAMPLE_RATE * FRAME_MS / 1000 * 2 * 2
         const val AUDIO_HEADER = 22
-        const val PCM_QUEUE_CAPACITY = 12
-        const val PLAY_PREBUFFER_FRAMES = 3 // ~30ms — đủ để mượt
-        const val PLAY_CATCHUP_FRAMES = 9 // ~90ms → bắt kịp xuống prebuffer
-        const val PLAY_MAX_BUFFER_FRAMES = 10
+        const val PCM_QUEUE_CAPACITY = 20
+        const val PLAY_PREBUFFER_FRAMES = 6 // ~60ms — giảm rè khi WiFi jitter
+        const val PLAY_CATCHUP_FRAMES = 12 // ~120ms → bắt kịp xuống prebuffer
+        const val PLAY_MAX_BUFFER_FRAMES = 14
         const val HOST_LINK_TIMEOUT_MS = 4000L
 
         @Volatile

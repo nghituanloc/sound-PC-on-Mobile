@@ -258,6 +258,29 @@ PENDPOINT_MINIPAIR  g_CaptureEndpoints[] =
 # Giữ SYSVAD_BTH_BYPASS / SYSVAD_USB_SIDEBAND trong vcxproj (tránh lỗi link ifdef).
 # Endpoint BTH/USB không vào g_*Endpoints nên không hiện trong Sound.
 
+# --- Audio Engine Speakers: default 48 kHz (tránh DMA 44.1 → Host/Android 48k bị rè) ---
+$SpeakerWav = Join-Path $Work "EndpointsCommon\speakerwavtable.h"
+if (Test-Path $SpeakerWav) {
+    $sw = Get-Content $SpeakerWav -Raw
+    if ($sw -notmatch 'Sounds Phone: engine default 48k') {
+        $sw2 = [regex]::Replace(
+            $sw,
+            '(SpeakerAudioEngineSupportedDeviceFormats\[\]\s*=\s*\{\s*\{\s*// 0 : First entry[^\]]*WAVE_FORMAT_EXTENSIBLE,\s*\r?\n\s*2,\s*\r?\n\s*)44100,\s*\r?\n\s*176400,',
+            '${1}48000, /* Sounds Phone: engine default 48k */' + "`r`n                192000,",
+            1)
+        if ($sw2 -eq $sw) {
+            # Fallback: chỉ đổi cặp rate/avgBytes đầu tiên trong file
+            $sw2 = [regex]::Replace($sw, '(?m)^(\s*)44100,\s*\r?\n(\s*)176400,', '${1}48000, /* Sounds Phone: engine default 48k */' + "`r`n`${2}192000,", 1)
+        }
+        if ($sw2 -ne $sw) {
+            Write-Utf8NoBom -Path $SpeakerWav -Value $sw2
+            Write-Host "Đã đặt Speakers Audio Engine default = 48000"
+        } else {
+            Write-Host "Cảnh báo: không đổi được default 48k trong speakerwavtable.h"
+        }
+    }
+}
+
 # --- Branding INF/INX + chỉ Speakers/MicIn interfaces ---
 Get-ChildItem $Work -Filter *.inx -Recurse | ForEach-Object {
     $inf = Get-Content $_.FullName -Raw

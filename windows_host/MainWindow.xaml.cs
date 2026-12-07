@@ -454,16 +454,18 @@ public partial class MainWindow : Window
     {
         _activeSource?.Dispose();
         _activeSource = null;
-        if (_driver.TryOpen())
-        {
-            _activeSource = _driver;
-            SourceStatusText.Text = FriendlySourceStatus(_driver.Name);
-            return;
-        }
+        // Ưu tiên WASAPI loopback: luôn resample về 48 kHz PCM16.
+        // Driver IOCTL copy raw DMA (thường 44.1 kHz) → mobile phát 48 kHz bị rè.
         if (_loopback.TryOpen())
         {
             _activeSource = _loopback;
             SourceStatusText.Text = FriendlySourceStatus(_loopback.Name);
+            return;
+        }
+        if (_driver.TryOpen())
+        {
+            _activeSource = _driver;
+            SourceStatusText.Text = FriendlySourceStatus(_driver.Name);
             return;
         }
         SourceStatusText.Text = "Chưa sẵn sàng";
@@ -543,6 +545,38 @@ public partial class MainWindow : Window
         RefreshPairUi();
         StreamStatusText.Text = "Đã tạo mã mới";
         UpdateTrayTip("Mã ghép cặp mới");
+    }
+
+    private void PairCodeText_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        CopyPairCode();
+    }
+
+    private void CopyPairCode_Click(object sender, RoutedEventArgs e)
+    {
+        CopyPairCode();
+    }
+
+    private void CopyPairCode()
+    {
+        var code = _pairing.PairCode?.Trim() ?? "";
+        if (string.IsNullOrEmpty(code) || code.Contains('·'))
+        {
+            StreamStatusText.Text = "Chưa có mã để sao chép";
+            return;
+        }
+
+        try
+        {
+            System.Windows.Clipboard.SetText(code);
+            StreamStatusText.Text = "Đã sao chép mã";
+            Console.WriteLine($"[MainWindow] Đã sao chép mã ghép len={code.Length}");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[MainWindow] Sao chép mã lỗi: {ex.Message}");
+            StreamStatusText.Text = "Không sao chép được mã";
+        }
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
