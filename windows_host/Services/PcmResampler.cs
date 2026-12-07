@@ -64,8 +64,10 @@ internal static class PcmResampler
                 ? BitConverter.ToInt16(src, (i1 * channels + 1) * 2)
                 : l1;
 
-            var l = (short)Math.Clamp((int)Math.Round(l0 + (l1 - l0) * t), short.MinValue, short.MaxValue);
-            var r = (short)Math.Clamp((int)Math.Round(r0 + (r1 - r0) * t), short.MinValue, short.MaxValue);
+            // Headroom ~0.85 — tránh full-scale sau resample làm loa ĐT clip/rè
+            const float gain = 0.85f;
+            var l = (short)Math.Clamp((int)Math.Round((l0 + (l1 - l0) * t) * gain), short.MinValue, short.MaxValue);
+            var r = (short)Math.Clamp((int)Math.Round((r0 + (r1 - r0) * t) * gain), short.MinValue, short.MaxValue);
             result[outIdx++] = (byte)(l & 0xff);
             result[outIdx++] = (byte)((l >> 8) & 0xff);
             result[outIdx++] = (byte)(r & 0xff);
@@ -73,5 +75,18 @@ internal static class PcmResampler
         }
 
         return result;
+    }
+
+    public static void ApplyGainInPlace(byte[] pcm, int bytes, float gain)
+    {
+        if (pcm == null || bytes <= 1 || Math.Abs(gain - 1f) < 0.001f) return;
+        for (var i = 0; i + 1 < bytes; i += 2)
+        {
+            var s = (short)(pcm[i] | (pcm[i + 1] << 8));
+            var v = (int)Math.Round(s * gain);
+            v = Math.Clamp(v, short.MinValue, short.MaxValue);
+            pcm[i] = (byte)(v & 0xff);
+            pcm[i + 1] = (byte)((v >> 8) & 0xff);
+        }
     }
 }

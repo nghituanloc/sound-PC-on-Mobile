@@ -321,7 +321,8 @@ class AudioStreamService : Service() {
     }
 
     private fun applyPlaybackVolume() {
-        val vol = if (enableSpeaker && enableMic) 0.82f else 1f
+        // Không boost: để dưới 1.0 tránh clip khi PCM PC đã gần full-scale
+        val vol = if (enableSpeaker && enableMic) 0.70f else 0.82f
         val tracks = buildList {
             audioTrack?.let { add(it) }
             addAll(mirrorTracks)
@@ -965,14 +966,16 @@ class AudioStreamService : Service() {
     }
 
     private fun writePcm(pcm: ByteArray) {
-        noteSpeakerLevel(pcm)
+        // Hạ biên độ PCM (không boost) + soft-limit — giảm rè do clip loa ĐT
+        val out = attenuatePcm(pcm, PLAYBACK_PCM_GAIN)
+        noteSpeakerLevel(out)
         val track = audioTrack ?: return
         var offset = 0
-        while (offset < pcm.size) {
+        while (offset < out.size) {
             val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
+                track.write(out, offset, out.size - offset, AudioTrack.WRITE_BLOCKING)
             } else {
-                track.write(pcm, offset, pcm.size - offset)
+                track.write(out, offset, out.size - offset)
             }
             if (written < 0) {
                 Log.e(TAG, "AudioTrack.write lỗi code=$written")
@@ -989,14 +992,34 @@ class AudioStreamService : Service() {
         for (m in mirrorTracks) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    m.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                    m.write(out, 0, out.size, AudioTrack.WRITE_NON_BLOCKING)
                 } else {
-                    m.write(pcm, 0, pcm.size)
+                    m.write(out, 0, out.size)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Mirror write lỗi", e)
             }
         }
+    }
+
+    /** gain < 1: giảm âm; soft-clip nhẹ nếu vẫn vượt biên. */
+    private fun attenuatePcm(pcm: ByteArray, gain: Float): ByteArray {
+        if (pcm.isEmpty()) return pcm
+        if (gain >= 0.999f) return pcm
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val s = ((pcm[i].toInt() and 0xff) or (pcm[i + 1].toInt() shl 8)).toShort().toInt()
+            var v = (s * gain).toInt()
+            // Soft limit gần đỉnh thay vì hard clip
+            if (v > 30000) v = 30000 + (v - 30000) / 4
+            if (v < -30000) v = -30000 + (v + 30000) / 4
+            v = v.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = (v and 0xff).toByte()
+            out[i + 1] = ((v shr 8) and 0xff).toByte()
+            i += 2
+        }
+        return out
     }
 
     private fun noteSpeakerLevel(pcm: ByteArray) {
@@ -1110,6 +1133,8 @@ class AudioStreamService : Service() {
         const val PLAY_PREBUFFER_FRAMES = 6 // ~60ms — giảm rè khi WiFi jitter
         const val PLAY_CATCHUP_FRAMES = 12 // ~120ms → bắt kịp xuống prebuffer
         const val PLAY_MAX_BUFFER_FRAMES = 14
+        /** < 1.0: không boost, chừa headroom chống rè clip */
+        const val PLAYBACK_PCM_GAIN = 0.72f
         const val HOST_LINK_TIMEOUT_MS = 4000L
 
         @Volatile

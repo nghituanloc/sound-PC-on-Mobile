@@ -227,14 +227,18 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
 
     private void EnqueueResampled(byte[] src, int bytes)
     {
+        byte[] converted;
         if (_sourceRate == SoundsProtocol.SampleRate && _sourceChannels == SoundsProtocol.Channels)
         {
-            for (var i = 0; i < bytes; i++)
-                _pendingOut.Add(src[i]);
-            return;
+            converted = new byte[bytes];
+            Buffer.BlockCopy(src, 0, converted, 0, bytes);
+            PcmResampler.ApplyGainInPlace(converted, bytes, 0.85f);
+        }
+        else
+        {
+            converted = PcmResampler.Pcm16To48kStereo(src, bytes, _sourceRate, _sourceChannels);
         }
 
-        var converted = PcmResampler.Pcm16To48kStereo(src, bytes, _sourceRate, _sourceChannels);
         for (var i = 0; i < converted.Length; i++)
             _pendingOut.Add(converted[i]);
     }

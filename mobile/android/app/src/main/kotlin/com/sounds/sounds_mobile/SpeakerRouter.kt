@@ -119,11 +119,14 @@ class SpeakerRouter(private val context: Context) {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = wantBuiltin
 
-            if (micActive) {
+            // Giữ MODE_NORMAL khi phát nhạc qua Speakers — MODE_IN_COMMUNICATION
+            // bật AGC/NS của hệ thống dễ làm tiếng rè/méo trên loa máy.
+            // Chỉ dùng IN_COMMUNICATION khi mic bật và không phát loa (đàm thoại thuần).
+            val wantComm = micActive && !wantBuiltin
+            if (wantComm) {
                 audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val comm = resolved.firstOrNull { it.first == Prefs.AUDIO_OUT_BUILTIN }?.second
-                        ?: resolved.firstOrNull()?.second
+                    val comm = resolved.firstOrNull()?.second
                     try {
                         if (comm != null) audioManager.setCommunicationDevice(comm)
                         else audioManager.clearCommunicationDevice()
