@@ -321,8 +321,8 @@ class AudioStreamService : Service() {
     }
 
     private fun applyPlaybackVolume() {
-        // Không boost: để dưới 1.0 tránh clip khi PCM PC đã gần full-scale
-        val vol = if (enableSpeaker && enableMic) 0.70f else 0.82f
+        // Giữ gần 1.0 — không “tô” lại âm thanh; chỉ hạ nhẹ khi mic+loa
+        val vol = if (enableSpeaker && enableMic) 0.90f else 1.0f
         val tracks = buildList {
             audioTrack?.let { add(it) }
             addAll(mirrorTracks)
@@ -859,14 +859,14 @@ class AudioStreamService : Service() {
                 }
                 markHostSeen()
 
-                // Bắt kịp một lần khi trễ tích quá (~90ms+), giữ lại prebuffer để không giật
+                // Chỉ bỏ frame khi trễ nặng; mỗi lần tối đa 2 frame (tránh “Catch-up” liên tục làm tiếng khác)
                 if (pcmQueue.size >= PLAY_CATCHUP_FRAMES) {
                     var dropped = 0
-                    while (pcmQueue.size > PLAY_PREBUFFER_FRAMES) {
+                    while (dropped < 2 && pcmQueue.size > PLAY_PREBUFFER_FRAMES) {
                         if (pcmQueue.poll() == null) break
                         dropped++
                     }
-                    if (dropped > 0) {
+                    if (dropped > 0 && frames.get() % 200L == 0L) {
                         Log.i(TAG, "Catch-up bỏ $dropped frame, q=${pcmQueue.size}")
                     }
                 }
@@ -966,16 +966,14 @@ class AudioStreamService : Service() {
     }
 
     private fun writePcm(pcm: ByteArray) {
-        // Hạ biên độ PCM (không boost) + soft-limit — giảm rè do clip loa ĐT
-        val out = attenuatePcm(pcm, PLAYBACK_PCM_GAIN)
-        noteSpeakerLevel(out)
+        noteSpeakerLevel(pcm)
         val track = audioTrack ?: return
         var offset = 0
-        while (offset < out.size) {
+        while (offset < pcm.size) {
             val written = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                track.write(out, offset, out.size - offset, AudioTrack.WRITE_BLOCKING)
+                track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
             } else {
-                track.write(out, offset, out.size - offset)
+                track.write(pcm, offset, pcm.size - offset)
             }
             if (written < 0) {
                 Log.e(TAG, "AudioTrack.write lỗi code=$written")
@@ -988,38 +986,17 @@ class AudioStreamService : Service() {
             if (written == 0) break
             offset += written
         }
-        // Mirror: non-blocking để BT chậm không kẹt loa máy.
         for (m in mirrorTracks) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    m.write(out, 0, out.size, AudioTrack.WRITE_NON_BLOCKING)
+                    m.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
                 } else {
-                    m.write(out, 0, out.size)
+                    m.write(pcm, 0, pcm.size)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Mirror write lỗi", e)
             }
         }
-    }
-
-    /** gain < 1: giảm âm; soft-clip nhẹ nếu vẫn vượt biên. */
-    private fun attenuatePcm(pcm: ByteArray, gain: Float): ByteArray {
-        if (pcm.isEmpty()) return pcm
-        if (gain >= 0.999f) return pcm
-        val out = ByteArray(pcm.size)
-        var i = 0
-        while (i + 1 < pcm.size) {
-            val s = ((pcm[i].toInt() and 0xff) or (pcm[i + 1].toInt() shl 8)).toShort().toInt()
-            var v = (s * gain).toInt()
-            // Soft limit gần đỉnh thay vì hard clip
-            if (v > 30000) v = 30000 + (v - 30000) / 4
-            if (v < -30000) v = -30000 + (v + 30000) / 4
-            v = v.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            out[i] = (v and 0xff).toByte()
-            out[i + 1] = ((v shr 8) and 0xff).toByte()
-            i += 2
-        }
-        return out
     }
 
     private fun noteSpeakerLevel(pcm: ByteArray) {
@@ -1130,11 +1107,9 @@ class AudioStreamService : Service() {
         const val PCM_FRAME_BYTES = SAMPLE_RATE * FRAME_MS / 1000 * 2 * 2
         const val AUDIO_HEADER = 22
         const val PCM_QUEUE_CAPACITY = 20
-        const val PLAY_PREBUFFER_FRAMES = 6 // ~60ms — giảm rè khi WiFi jitter
-        const val PLAY_CATCHUP_FRAMES = 12 // ~120ms → bắt kịp xuống prebuffer
-        const val PLAY_MAX_BUFFER_FRAMES = 14
-        /** < 1.0: không boost, chừa headroom chống rè clip */
-        const val PLAYBACK_PCM_GAIN = 0.72f
+        const val PLAY_PREBUFFER_FRAMES = 8 // ~80ms
+        const val PLAY_CATCHUP_FRAMES = 16 // ~160ms mới bắt kịp (nhẹ)
+        const val PLAY_MAX_BUFFER_FRAMES = 18
         const val HOST_LINK_TIMEOUT_MS = 4000L
 
         @Volatile

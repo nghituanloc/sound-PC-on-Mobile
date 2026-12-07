@@ -64,10 +64,8 @@ internal static class PcmResampler
                 ? BitConverter.ToInt16(src, (i1 * channels + 1) * 2)
                 : l1;
 
-            // Headroom ~0.85 — tránh full-scale sau resample làm loa ĐT clip/rè
-            const float gain = 0.85f;
-            var l = (short)Math.Clamp((int)Math.Round((l0 + (l1 - l0) * t) * gain), short.MinValue, short.MaxValue);
-            var r = (short)Math.Clamp((int)Math.Round((r0 + (r1 - r0) * t) * gain), short.MinValue, short.MaxValue);
+            var l = (short)Math.Clamp((int)Math.Round(l0 + (l1 - l0) * t), short.MinValue, short.MaxValue);
+            var r = (short)Math.Clamp((int)Math.Round(r0 + (r1 - r0) * t), short.MinValue, short.MaxValue);
             result[outIdx++] = (byte)(l & 0xff);
             result[outIdx++] = (byte)((l >> 8) & 0xff);
             result[outIdx++] = (byte)(r & 0xff);

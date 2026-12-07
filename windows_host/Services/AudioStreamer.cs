@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Sounds.Protocol;
@@ -6,7 +7,8 @@ namespace SoundsHost.Services;
 
 public sealed class AudioStreamer : IDisposable
 {
-    private const int RingFrames = 16; // ~160ms
+    private const int RingFrames = 24; // ~240ms
+    private const int MaxBurstFrames = 2; // không dump 8 frame/lần (phone catch-up liên tục)
 
     private readonly OpusEncoderService _opus = new();
     private IPcmSource? _source;
@@ -73,6 +75,8 @@ public sealed class AudioStreamer : IDisposable
         Thread.CurrentThread.Name = "sounds-audio-tx";
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
         var readBuf = new byte[SoundsProtocol.PcmBytesPerFrame * 4];
+        var sw = Stopwatch.StartNew();
+        long framesBudget = 0; // số frame được phép gửi theo đồng hồ tường
 
         while (!ct.IsCancellationRequested)
         {
@@ -84,10 +88,10 @@ public sealed class AudioStreamer : IDisposable
                     PushRing(readBuf.AsSpan(0, read));
                 }
 
-                // Giữ ring ≤ ~80ms — tránh tích trễ rồi đơ sau vài giây
-                if (_ringCount > SoundsProtocol.PcmBytesPerFrame * 8)
+                // Giữ ring ≤ ~120ms
+                if (_ringCount > SoundsProtocol.PcmBytesPerFrame * 12)
                 {
-                    var keep = SoundsProtocol.PcmBytesPerFrame * 4;
+                    var keep = SoundsProtocol.PcmBytesPerFrame * 6;
                     var dropFrames = (_ringCount - keep) / SoundsProtocol.PcmBytesPerFrame;
                     if (dropFrames > 0)
                     {
@@ -95,8 +99,10 @@ public sealed class AudioStreamer : IDisposable
                     }
                 }
 
+                // Nhịp realtime: 1 frame / 10ms — tránh gửi nhanh hơn đồng hồ → phone catch-up
+                framesBudget = sw.ElapsedMilliseconds / SoundsProtocol.FrameMs;
                 var sent = 0;
-                while (sent < 8 && TryPopFrame(_frame))
+                while (sent < MaxBurstFrames && FramesSent < framesBudget && TryPopFrame(_frame))
                 {
                     SendFrame(_frame);
                     sent++;
@@ -104,7 +110,12 @@ public sealed class AudioStreamer : IDisposable
 
                 if (sent == 0)
                 {
-                    Thread.Sleep(read > 0 ? 0 : 1);
+                    var nextMs = (FramesSent + 1) * SoundsProtocol.FrameMs;
+                    var wait = (int)(nextMs - sw.ElapsedMilliseconds);
+                    if (wait > 0)
+                        Thread.Sleep(Math.Min(wait, SoundsProtocol.FrameMs));
+                    else
+                        Thread.Sleep(1);
                 }
             }
             catch (OperationCanceledException)
@@ -129,14 +140,12 @@ public sealed class AudioStreamer : IDisposable
         {
             var max = _ring.Length;
             var length = data.Length;
-            // Nếu chunk lớn hơn ring, chỉ giữ phần cuối
             if (length > max)
             {
                 data = data[^max..];
                 length = max;
             }
 
-            // Chừa chỗ: bỏ dữ liệu cũ theo block
             var need = length - (max - _ringCount);
             if (need > 0)
             {
@@ -147,10 +156,8 @@ public sealed class AudioStreamer : IDisposable
                 _ringCount -= need;
             }
 
-            var first = Math.Min(length, max - ((_ringHead + _ringCount) % max));
-            // first tính theo đuôi trống liên tục
             var tail = (_ringHead + _ringCount) % max;
-            first = Math.Min(length, max - tail);
+            var first = Math.Min(length, max - tail);
             data[..first].CopyTo(_ring.AsSpan(tail));
             if (length > first)
             {
