@@ -454,18 +454,18 @@ public partial class MainWindow : Window
     {
         _activeSource?.Dispose();
         _activeSource = null;
-        // Ưu tiên WASAPI loopback: luôn resample về 48 kHz PCM16.
-        // Driver IOCTL copy raw DMA (thường 44.1 kHz) → mobile phát 48 kHz bị rè.
-        if (_loopback.TryOpen())
-        {
-            _activeSource = _loopback;
-            SourceStatusText.Text = FriendlySourceStatus(_loopback.Name);
-            return;
-        }
+        // Driver trước (có tín hiệu thật trên Speakers ảo). Host tự resample → 48 kHz.
+        // Loopback SYSVAD thường im lặng nên chỉ dùng khi không mở được driver.
         if (_driver.TryOpen())
         {
             _activeSource = _driver;
             SourceStatusText.Text = FriendlySourceStatus(_driver.Name);
+            return;
+        }
+        if (_loopback.TryOpen())
+        {
+            _activeSource = _loopback;
+            SourceStatusText.Text = FriendlySourceStatus(_loopback.Name);
             return;
         }
         SourceStatusText.Text = "Chưa sẵn sàng";

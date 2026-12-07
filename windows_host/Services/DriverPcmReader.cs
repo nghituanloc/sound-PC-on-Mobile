@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using NAudio.CoreAudioApi;
 using Sounds.Protocol;
 
 namespace SoundsHost.Services;
@@ -26,7 +27,7 @@ public struct SoundsStats
 }
 
 /// <summary>
-/// Đọc PCM từ driver Sounds Phone qua DeviceIoControl.
+/// Đọc PCM từ driver Sounds Phone qua DeviceIoControl, resample về 48 kHz stereo.
 /// </summary>
 public sealed class DriverPcmReader : IPcmSource, IDisposable
 {
@@ -40,8 +41,16 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
     private static readonly uint IoctlGetStats = CtlCode(FileDeviceSounds, 0x802, MethodBuffered, FileReadAccess);
 
     private SafeFileHandle? _handle;
+    private int _sourceRate = SoundsProtocol.SampleRate;
+    private int _sourceChannels = SoundsProtocol.Channels;
+    private readonly List<byte> _pendingOut = new();
+    private readonly List<byte> _pendingIn = new();
+    private readonly byte[] _rawBuf = new byte[SoundsProtocol.PcmBytesPerFrame * 8];
 
-    public string Name => "Sounds Phone (driver)";
+    public string Name => _sourceRate == SoundsProtocol.SampleRate
+        ? "Sounds Phone (driver)"
+        : $"Sounds Phone (driver {_sourceRate}→48k)";
+
     public bool IsAvailable => _handle is { IsInvalid: false, IsClosed: false };
 
     public bool TryOpen()
@@ -65,8 +74,57 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
             return false;
         }
 
-        Console.WriteLine("[DriverPcmReader] Đã kết nối driver Sounds Phone");
+        DetectSourceFormat();
+        Console.WriteLine($"[DriverPcmReader] Đã kết nối driver, nguồn {_sourceRate} Hz {_sourceChannels} ch");
         return true;
+    }
+
+    private void DetectSourceFormat()
+    {
+        _sourceRate = SoundsProtocol.SampleRate;
+        _sourceChannels = SoundsProtocol.Channels;
+
+        // 1) MixFormat của Speakers (Sounds Phone) — đúng rate Audio Engine đang dùng
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                var name = device.FriendlyName;
+                if (!name.Contains("Sounds Phone", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!name.Contains("Speaker", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var mix = device.AudioClient?.MixFormat;
+                if (mix != null && mix.SampleRate > 0)
+                {
+                    _sourceRate = mix.SampleRate;
+                    _sourceChannels = Math.Max(1, mix.Channels);
+                    Console.WriteLine($"[DriverPcmReader] MixFormat Speakers: {_sourceRate} Hz, {_sourceChannels} ch, {mix.Encoding}");
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[DriverPcmReader] Đọc MixFormat lỗi: {ex.Message}");
+        }
+
+        // 2) IOCTL (driver thường hardcode 48k — chỉ dùng nếu MixFormat không có)
+        if (TryGetFormat(out var fmt) && fmt.SampleRate >= 8000)
+        {
+            _sourceRate = (int)fmt.SampleRate;
+            _sourceChannels = Math.Max(1, (int)fmt.Channels);
+            Console.WriteLine($"[DriverPcmReader] GET_FORMAT: {_sourceRate} Hz, {_sourceChannels} ch");
+        }
+        else
+        {
+            // SYSVAD Speakers default engine thường 44100
+            _sourceRate = 44100;
+            _sourceChannels = 2;
+            Console.WriteLine("[DriverPcmReader] Không đọc được format — giả định 44100 Hz stereo");
+        }
     }
 
     public bool TryGetFormat(out SoundsAudioFormat format)
@@ -94,11 +152,26 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
     public int Read(byte[] buffer, int offset, int count)
     {
         if (!IsAvailable || count <= 0) return 0;
-        var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+
+        // Trả phần đã resample còn pending trước
+        if (_pendingOut.Count > 0)
+        {
+            var n = Math.Min(count, _pendingOut.Count);
+            n -= n % 4;
+            if (n > 0)
+            {
+                _pendingOut.CopyTo(0, buffer, offset, n);
+                _pendingOut.RemoveRange(0, n);
+                return n;
+            }
+        }
+
+        var rawWant = _rawBuf.Length;
+        var pinned = GCHandle.Alloc(_rawBuf, GCHandleType.Pinned);
+        int returned;
         try
         {
-            var ptr = IntPtr.Add(pinned.AddrOfPinnedObject(), offset);
-            if (!DeviceIoControl(_handle!, IoctlReadPcm, IntPtr.Zero, 0, ptr, (uint)count, out var returned, IntPtr.Zero))
+            if (!DeviceIoControl(_handle!, IoctlReadPcm, IntPtr.Zero, 0, pinned.AddrOfPinnedObject(), (uint)rawWant, out var ret, IntPtr.Zero))
             {
                 var err = Marshal.GetLastWin32Error();
                 if (err != 0)
@@ -107,12 +180,63 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
                 }
                 return 0;
             }
-            return (int)returned;
+            returned = (int)ret;
         }
         finally
         {
             pinned.Free();
         }
+
+        if (returned <= 0) return 0;
+
+        // Ghép pending input (căn frame nguồn)
+        var frameBytes = 2 * Math.Max(1, _sourceChannels);
+        if (_pendingIn.Count > 0)
+        {
+            _pendingIn.AddRange(_rawBuf.AsSpan(0, returned).ToArray());
+            var total = _pendingIn.Count;
+            var usable = total - (total % frameBytes);
+            if (usable <= 0) return 0;
+            var chunk = _pendingIn.GetRange(0, usable).ToArray();
+            _pendingIn.RemoveRange(0, usable);
+            EnqueueResampled(chunk, chunk.Length);
+        }
+        else
+        {
+            var usable = returned - (returned % frameBytes);
+            if (usable <= 0)
+            {
+                _pendingIn.AddRange(_rawBuf.AsSpan(0, returned).ToArray());
+                return 0;
+            }
+            if (usable < returned)
+            {
+                _pendingIn.AddRange(_rawBuf.AsSpan(usable, returned - usable).ToArray());
+            }
+            EnqueueResampled(_rawBuf, usable);
+        }
+
+        if (_pendingOut.Count == 0) return 0;
+        var take = Math.Min(count, _pendingOut.Count);
+        take -= take % 4;
+        if (take <= 0) return 0;
+        _pendingOut.CopyTo(0, buffer, offset, take);
+        _pendingOut.RemoveRange(0, take);
+        return take;
+    }
+
+    private void EnqueueResampled(byte[] src, int bytes)
+    {
+        if (_sourceRate == SoundsProtocol.SampleRate && _sourceChannels == SoundsProtocol.Channels)
+        {
+            for (var i = 0; i < bytes; i++)
+                _pendingOut.Add(src[i]);
+            return;
+        }
+
+        var converted = PcmResampler.Pcm16To48kStereo(src, bytes, _sourceRate, _sourceChannels);
+        for (var i = 0; i < converted.Length; i++)
+            _pendingOut.Add(converted[i]);
     }
 
     public bool TryGetStats(out SoundsStats stats)
@@ -140,6 +264,8 @@ public sealed class DriverPcmReader : IPcmSource, IDisposable
     {
         _handle?.Dispose();
         _handle = null;
+        _pendingOut.Clear();
+        _pendingIn.Clear();
     }
 
     public void Dispose() => Close();
